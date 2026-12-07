@@ -15,7 +15,8 @@ end
 
 local function exec_capture(argv)
   -- Inside Rex, prefer rex.exec (no shell, structured stdout/stderr/code, bounded timeout).
-  if type(rex) == "table" and type(rex.exec) == "function" then
+  -- Note: rex.exec is a callable table in Rex, so check ~= nil rather than type == "function".
+  if type(rex) == "table" and rex.exec ~= nil then
     local r, xerr = rex.exec(argv, { timeout = 15 })
     if not r then
       return nil, tostring(xerr or "rex.exec failed")
@@ -100,7 +101,7 @@ end
 
 function M.kv_set(cfg, key, value)
   return exec_capture({
-    cfg.atuin_bin, "kv", "set", "--namespace", cfg.kv_namespace, key, value,
+    cfg.atuin_bin, "kv", "set", "--namespace", cfg.kv_namespace, "--key", key, value,
   })
 end
 
@@ -183,7 +184,7 @@ function M.threads_list(cfg, opts)
     opts = opts or {}
   end
 
-  local use_json = type(rex) == "table" and type(rex.json) == "table" and type(rex.json.decode) == "function"
+  local use_json = type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil
   local argv = { cfg.atuin_bin, "threads", "list" }
   if opts.workspace and opts.workspace ~= "" then
     argv[#argv + 1] = "--workspace"
@@ -213,7 +214,16 @@ function M.threads_list(cfg, opts)
       for _, t in ipairs(decoded) do
         local id = t.atuin_id or t.id or t.session_id
         if id and id ~= "" then
-          local title = (t.title and t.title ~= "" and t.title) or (t.preview and t.preview ~= "" and t.preview:sub(1, 80)) or id
+          local raw_title = (type(t.title) == "string" and t.title ~= "" and t.title)
+            or (type(t.preview) == "string" and t.preview ~= "" and t.preview)
+            or id
+          local title = raw_title:gsub("[%s]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+          if #title > 80 then
+            title = title:sub(1, 80)
+          end
+          if title == "" then
+            title = id
+          end
           local meta = {}
           if t.harness and t.harness ~= "" then meta[#meta + 1] = t.harness end
           if t.message_count then meta[#meta + 1] = tostring(t.message_count) .. " msgs" end

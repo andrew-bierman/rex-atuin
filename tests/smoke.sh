@@ -25,7 +25,17 @@ case "${1:-}" in
     ;;
   kv)
     case "${2:-}" in
-      set) echo "SET:$*" >> "${FAKE_KV_LOG:-/dev/null}" ;;
+      set)
+        has_key=0
+        for arg in "$@"; do
+          if [ "$arg" = "--key" ]; then has_key=1; break; fi
+        done
+        if [ "$has_key" != "1" ]; then
+          echo "error: atuin kv set requires --key" >&2
+          exit 2
+        fi
+        echo "SET:$*" >> "${FAKE_KV_LOG:-/dev/null}"
+        ;;
       get) printf 'harness=codex\ncwd=/tmp/demo\n' ;;
       list)
         if [ "${FAKE_EMPTY_KV:-0}" = "1" ]; then
@@ -83,6 +93,73 @@ if [ -n "$LUA_BIN" ]; then
     local a = require("rex_atuin.atuin")
     assert(#a.scripts_list(cfg) == 0, "expected No scripts found to parse as empty")
     assert(#a.kv_list(cfg) == 0, "expected No keys found to parse as empty")
+  '
+
+  REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
+    package.path = "'"$ROOT"'/lua/?.lua;" .. package.path
+    local defined_actions = {}
+    local last_split, last_kv = nil, nil
+    _G.rex = {
+      exec = setmetatable({}, {
+        __call = function(_, argv)
+          if argv[2] == "threads" and argv[3] == "list" then
+            return { ok = true, code = 0, stdout = "threads-json", stderr = "" }
+          elseif argv[2] == "kv" and argv[3] == "set" then
+            last_kv = argv
+            return { ok = true, code = 0, stdout = "", stderr = "" }
+          elseif argv[2] == "kv" and argv[3] == "get" then
+            return { ok = true, code = 0, stdout = "harness=codex\ncwd=/tmp/demo\n", stderr = "" }
+          end
+          return { ok = true, code = 0, stdout = "", stderr = "" }
+        end,
+      }),
+      json = {
+        decode = function()
+          return {
+            { atuin_id = "thr-json-1", harness = "codex", message_count = 4, cwd = "/tmp/demo", preview = "line one\nline two\nline three" },
+          }
+        end,
+      },
+      log = function() end,
+      action = function(spec) defined_actions[spec.name] = spec end,
+      call = function(method)
+        if method == "com.superlogical.terminal.process" then return { cwd = "/tmp/demo" } end
+        return {}
+      end,
+      layout = { block = function(spec) return spec end },
+      session = {
+        new_split = function(spec) last_split = spec; return { block_ids = { "blk-new" } } end,
+        new_window = function(spec) last_split = spec; return { block_ids = { "blk-win" } } end,
+      },
+      ui = { pick = function() return nil, "cancelled" end },
+    }
+
+    local cfg = require("rex_atuin.config").merge({})
+    local a = require("rex_atuin.atuin")
+    local threads = a.threads_list(cfg, 3)
+    assert(#threads == 1 and threads[1].id == "thr-json-1", "expected JSON thread")
+    assert(threads[1].summary == "line one line two line three", "expected collapsed single-line preview")
+
+    require("rex_atuin.actions").define(cfg)
+    local ctx = { session_id = "ses-1", block_id = "blk-1" }
+
+    local sw = defined_actions.atuin_switch_harness.run(ctx, { harness = "codex", note = "hi" })
+    assert(sw.harness == "codex" and sw.handoff_key == "handoff/demo")
+    assert(last_kv[4] == "--namespace" and last_kv[6] == "--key" and last_kv[7] == "handoff/demo")
+    assert(last_split.layout.options.env.REX_ATUIN_HANDOFF_KEY == "handoff/demo")
+    assert(last_split.layout.options.env.REX_ATUIN_FROM_BLOCK == "blk-1")
+    assert(last_split.layout.options.command[1] == "codex")
+
+    local saved = defined_actions.atuin_handoff.run(ctx, { save = true, key = "test/smoke", note = "smoke" })
+    assert(saved.saved == "test/smoke")
+    local resumed = defined_actions.atuin_handoff.run(ctx, { key = "test/smoke" })
+    assert(resumed.resumed == "test/smoke")
+    assert(last_split.layout.options.env.REX_ATUIN_HANDOFF_KEY == "test/smoke")
+
+    local rb = defined_actions.atuin_runbooks.run(ctx, { name = "fleet-doctor" })
+    assert(rb.script == "fleet-doctor")
+    assert(last_split.layout.options.exit and last_split.layout.options.exit.on_completion == false)
+
     print("LUA_UNIT_OK")
   '
 else
