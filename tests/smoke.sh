@@ -50,7 +50,9 @@ case "${1:-}" in
     if [ "${FAKE_EMPTY_SCRIPTS:-0}" = "1" ]; then
       printf 'No scripts found\n'
     else
-      printf 'fleet-doctor  Run fleet health checks\n'
+      printf 'Available scripts:\n'
+      printf -- '- fleet-doctor [tags: fleet,gasgrid]\n'
+      printf '  Description: Run fleet health checks\n'
     fi
     ;;
   threads)
@@ -77,7 +79,7 @@ if [ -n "$LUA_BIN" ]; then
     local hist, err = a.recent_history(cfg, "'"$ROOT"'", {})
     assert(#hist == 2 and hist[1].exit == 1 and hist[1].command == "go test ./...", tostring(err))
     local scripts = a.scripts_list(cfg)
-    assert(#scripts == 1 and scripts[1].name == "fleet-doctor")
+    assert(#scripts == 1 and scripts[1].name == "fleet-doctor" and scripts[1].description:find("Run fleet health checks", 1, true), "bad scripts_list")
     local threads = a.threads_list(cfg, 10)
     assert(#threads == 1 and threads[1].id == "thr-123")
     local keys = a.kv_list(cfg)

@@ -184,14 +184,29 @@ function M.scripts_list(cfg)
     local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
     if trimmed ~= ""
       and not trimmed:match("^No scripts found")
+      and not trimmed:match("^Available scripts:")
       and not trimmed:match("^NAME[%s]")
       and not trimmed:match("^%-+$")
     then
-      local name, desc = trimmed:match("^([^%s]+)%s+(.+)$")
-      scripts[#scripts + 1] = {
-        name = name or trimmed,
-        description = desc or "Atuin synced script",
-      }
+      local bullet_name, bullet_rest = trimmed:match("^%-%s+([^%s]+)%s*(.*)$")
+      local desc_line = trimmed:match("^Description:%s*(.+)$")
+      if bullet_name then
+        local tags = bullet_rest and bullet_rest:match("%[(tags:%s*[^%]]+)%]") or nil
+        scripts[#scripts + 1] = {
+          name = bullet_name,
+          description = tags or "Atuin synced script",
+          tags = tags,
+        }
+      elseif desc_line and #scripts > 0 then
+        local prev = scripts[#scripts]
+        prev.description = prev.tags and (desc_line .. " (" .. prev.tags .. ")") or desc_line
+      else
+        local name, desc = trimmed:match("^([^%s]+)%s+(.+)$")
+        scripts[#scripts + 1] = {
+          name = name or trimmed,
+          description = desc or "Atuin synced script",
+        }
+      end
     end
   end
   return scripts, nil
