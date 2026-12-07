@@ -13,10 +13,22 @@ local function pane_cwd(ctx)
     session_id = ctx.session_id,
     block_id = ctx.block_id,
   })
-  if res and res.cwd and res.cwd ~= "" then
-    return res.cwd
+  local cwd = res and (
+    res.cwd
+    or (res.foreground and res.foreground.cwd)
+    or (res.child and res.child.cwd)
+  )
+  if cwd and cwd ~= "" then
+    return cwd
   end
-  return os.getenv("PWD") or ""
+  local pwd_res = rex.call(TERMINAL .. ".pwd", {
+    session_id = ctx.session_id,
+    block_id = ctx.block_id,
+  })
+  if pwd_res and pwd_res.path and pwd_res.path ~= "" then
+    return pwd_res.path
+  end
+  return (res and res.home) or os.getenv("PWD") or ""
 end
 
 local function normalize_split(cfg)

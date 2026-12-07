@@ -13,11 +13,53 @@ function M.join_argv(argv)
   return table.concat(parts, " ")
 end
 
+local resolved_bins = {}
+
+local function resolve_bin(bin)
+  if type(bin) ~= "string" or bin == "" or bin:find("/", 1, true) then
+    return bin
+  end
+  if resolved_bins[bin] then
+    return resolved_bins[bin]
+  end
+  local home = os.getenv("HOME") or ""
+  local candidates = {
+    home ~= "" and (home .. "/.atuin/bin/" .. bin) or nil,
+    "/opt/homebrew/bin/" .. bin,
+    "/usr/local/bin/" .. bin,
+    home ~= "" and (home .. "/.local/bin/" .. bin) or nil,
+    home ~= "" and (home .. "/.cargo/bin/" .. bin) or nil,
+  }
+  for _, cand in ipairs(candidates) do
+    if cand then
+      local r = rex.exec({ "/bin/test", "-x", cand }, { timeout = 2 })
+      if r and r.ok then
+        resolved_bins[bin] = cand
+        return cand
+      end
+    end
+  end
+  return bin
+end
+
 local function exec_capture(argv)
   -- Inside Rex, prefer rex.exec (no shell, structured stdout/stderr/code, bounded timeout).
   -- Note: rex.exec is a callable table in Rex, so check ~= nil rather than type == "function".
   if type(rex) == "table" and rex.exec ~= nil then
-    local r, xerr = rex.exec(argv, { timeout = 15 })
+    local run_argv = argv
+    if resolved_bins[argv[1]] then
+      run_argv = { resolved_bins[argv[1]] }
+      for i = 2, #argv do run_argv[i] = argv[i] end
+    end
+    local r, xerr = rex.exec(run_argv, { timeout = 15 })
+    if not r and tostring(xerr or ""):find("executable file not found", 1, true) then
+      local alt = resolve_bin(argv[1])
+      if alt ~= argv[1] then
+        run_argv = { alt }
+        for i = 2, #argv do run_argv[i] = argv[i] end
+        r, xerr = rex.exec(run_argv, { timeout = 15 })
+      end
+    end
     if not r then
       return nil, tostring(xerr or "rex.exec failed")
     end

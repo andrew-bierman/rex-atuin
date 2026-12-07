@@ -123,7 +123,9 @@ if [ -n "$LUA_BIN" ]; then
       log = function() end,
       action = function(spec) defined_actions[spec.name] = spec end,
       call = function(method)
-        if method == "com.superlogical.terminal.process" then return { cwd = "/tmp/demo" } end
+        if method == "com.superlogical.terminal.process" then
+          return { foreground = { cwd = "/tmp/demo" } }
+        end
         return {}
       end,
       layout = { block = function(spec) return spec end },
