@@ -1,0 +1,182 @@
+-- Minimal Atuin 18.x CLI bridge (history search, synced KV handoffs, scripts/runbooks, AI threads).
+local M = {}
+
+function M.shell_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+function M.join_argv(argv)
+  local parts = {}
+  for _, arg in ipairs(argv) do
+    parts[#parts + 1] = M.shell_quote(arg)
+  end
+  return table.concat(parts, " ")
+end
+
+local function exec_capture(argv)
+  local cmd = M.join_argv(argv) .. " 2>/dev/null"
+  local fh, err = io.popen(cmd, "r")
+  if not fh then
+    return nil, tostring(err)
+  end
+  local out = fh:read("*a") or ""
+  local ok, _, code = fh:close()
+  if not ok and code ~= 0 then
+    return nil, string.format("command failed (%s): %s", tostring(code), cmd)
+  end
+  return out, nil
+end
+
+local function split_lines(s)
+  local out = {}
+  for line in tostring(s):gmatch("[^\r\n]+") do
+    if line ~= "" then
+      out[#out + 1] = line
+    end
+  end
+  return out
+end
+
+function M.git_context(cwd)
+  if not cwd or cwd == "" then
+    return {}
+  end
+  local branch = exec_capture({ "git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD" })
+  local status = exec_capture({ "git", "-C", cwd, "status", "-sb" })
+  return {
+    branch = branch and branch:gsub("%s+$", "") or nil,
+    status = status and status:gsub("%s+$", "") or nil,
+  }
+end
+
+-- recent_history queries `atuin search` scoped to cwd (and optional non-zero exits).
+function M.recent_history(cfg, cwd, opts)
+  opts = opts or {}
+  local argv = { cfg.atuin_bin, "search" }
+  if cwd and cwd ~= "" then
+    argv[#argv + 1] = "--cwd"
+    argv[#argv + 1] = cwd
+  end
+  if opts.failed_only then
+    argv[#argv + 1] = "--exclude-exit"
+    argv[#argv + 1] = "0"
+  end
+  argv[#argv + 1] = "--limit"
+  argv[#argv + 1] = tostring(opts.limit or cfg.history_limit or 8)
+  argv[#argv + 1] = "--format"
+  argv[#argv + 1] = "{exit}\t{time}\t{duration}\t{command}"
+
+  local out, err = exec_capture(argv)
+  if not out then
+    return {}, err
+  end
+  local entries = {}
+  for _, line in ipairs(split_lines(out)) do
+    local exit_code, ts, dur, cmd = line:match("^([^\t]*)\t([^\t]*)\t([^\t]*)\t(.*)$")
+    if cmd then
+      entries[#entries + 1] = {
+        exit = tonumber(exit_code) or 0,
+        time = ts,
+        duration = dur,
+        command = cmd,
+      }
+    end
+  end
+  return entries, nil
+end
+
+function M.kv_set(cfg, key, value)
+  return exec_capture({
+    cfg.atuin_bin, "kv", "set", "--namespace", cfg.kv_namespace, key, value,
+  })
+end
+
+function M.kv_get(cfg, key)
+  local out, err = exec_capture({
+    cfg.atuin_bin, "kv", "get", "--namespace", cfg.kv_namespace, key,
+  })
+  if not out then
+    return nil, err
+  end
+  return out:gsub("%s+$", ""), nil
+end
+
+function M.kv_list(cfg)
+  local out, err = exec_capture({
+    cfg.atuin_bin, "kv", "list", "--namespace", cfg.kv_namespace,
+  })
+  if not out then
+    return {}, err
+  end
+  return split_lines(out), nil
+end
+
+function M.scripts_list(cfg)
+  local out, err = exec_capture({ cfg.atuin_bin, "scripts", "list" })
+  if not out then
+    return {}, err
+  end
+  local scripts = {}
+  for _, line in ipairs(split_lines(out)) do
+    local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
+    if trimmed ~= "" and not trimmed:match("^NAME[%s]") and not trimmed:match("^%-+$") then
+      local name, desc = trimmed:match("^([^%s]+)%s+(.+)$")
+      scripts[#scripts + 1] = {
+        name = name or trimmed,
+        description = desc or "Atuin synced script",
+      }
+    end
+  end
+  return scripts, nil
+end
+
+function M.threads_list(cfg, limit)
+  local argv = { cfg.atuin_bin, "threads", "list" }
+  if limit then
+    argv[#argv + 1] = "--limit"
+    argv[#argv + 1] = tostring(limit)
+  end
+  local out, err = exec_capture(argv)
+  if not out then
+    return {}, err
+  end
+  local threads = {}
+  for _, line in ipairs(split_lines(out)) do
+    local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
+    if trimmed ~= "" and not trimmed:match("^ID[%s]") and not trimmed:match("^%-+$") then
+      local id, rest = trimmed:match("^([^%s]+)%s*(.*)$")
+      if id then
+        threads[#threads + 1] = {
+          id = id,
+          summary = rest ~= "" and rest or id,
+        }
+      end
+    end
+  end
+  return threads, nil
+end
+
+function M.build_handoff_payload(cfg, meta)
+  local lines = {
+    "# Rex + Atuin Harness Handoff",
+    "harness=" .. tostring(meta.harness or ""),
+    "cwd=" .. tostring(meta.cwd or ""),
+    "branch=" .. tostring(meta.branch or ""),
+    "session=" .. tostring(meta.session_id or ""),
+    "block=" .. tostring(meta.block_id or ""),
+    "saved_at=" .. os.date("!%Y-%m-%dT%H:%M:%SZ"),
+  }
+  if meta.note and meta.note ~= "" then
+    lines[#lines + 1] = "note=" .. tostring(meta.note)
+  end
+  if meta.history and #meta.history > 0 then
+    lines[#lines + 1] = "## Recent Commands"
+    for i, item in ipairs(meta.history) do
+      if i > (cfg.history_limit or 8) then break end
+      lines[#lines + 1] = string.format("[%s] %s", tostring(item.exit), tostring(item.command))
+    end
+  end
+  return table.concat(lines, "\n")
+end
+
+return M

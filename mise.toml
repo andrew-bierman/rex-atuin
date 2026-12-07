@@ -1,0 +1,11 @@
+# Dev tasks. Run with `mise run <task>`. Plain Lua run by Rex itself.
+[env]
+TMPDIR = "{{env.HOME}}/.cache/rex-atuin/tmp"
+
+[tasks.check]
+description = "Validate the plugin with the Rex config checker"
+run = "mkdir -p $TMPDIR && rex config check tests/config.lua"
+
+[tasks.test]
+description = "Run unit and smoke checks against a throwaway Rex session"
+run = "mkdir -p $TMPDIR && bash tests/smoke.sh"
