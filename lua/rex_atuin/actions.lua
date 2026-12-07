@@ -19,9 +19,30 @@ local function pane_cwd(ctx)
   return os.getenv("PWD") or ""
 end
 
+local function normalize_split(cfg)
+  local dir = cfg.split_direction or "horizontal"
+  local side = cfg.split_side or "after"
+  if dir == "right" then
+    dir, side = "horizontal", "after"
+  elseif dir == "left" then
+    dir, side = "horizontal", "before"
+  elseif dir == "down" or dir == "below" then
+    dir, side = "vertical", "after"
+  elseif dir == "up" or dir == "above" then
+    dir, side = "vertical", "before"
+  end
+  local ratio = tonumber(cfg.split_ratio) or 0.5
+  if ratio > 1 then ratio = ratio / 100 end
+  if ratio <= 0 or ratio >= 1 then ratio = 0.5 end
+  return dir, side, ratio
+end
+
 local function split_or_open(cfg, ctx, target, argv, cwd)
   local mode = target or cfg.target or "split"
   if mode == "same_pane" then
+    if not ctx or not ctx.session_id or not ctx.block_id then
+      error("same_pane requires an active session and block", 0)
+    end
     local _, err = rex.call(TERMINAL .. ".write", {
       session_id = ctx.session_id,
       block_id = ctx.block_id,
@@ -32,11 +53,14 @@ local function split_or_open(cfg, ctx, target, argv, cwd)
   end
 
   if mode == "new_window" then
+    if not ctx or not ctx.session_id then
+      error("new_window requires an active session", 0)
+    end
     local win, err = rex.session.new_window{
       session_id = ctx.session_id,
       layout = rex.layout.block{
         flavor = SHELL,
-        options = { command = argv, cwd = cwd },
+        options = { command = argv, cwd = cwd, interactive = true },
       },
     }
     if err then error(err, 0) end
@@ -44,14 +68,19 @@ local function split_or_open(cfg, ctx, target, argv, cwd)
   end
 
   -- Default: same window, new split pane beside the active pane.
+  if not ctx or not ctx.session_id or not ctx.block_id then
+    error("split requires an active session and block (pass target=new_window if outside a pane)", 0)
+  end
+  local dir, side, ratio = normalize_split(cfg)
   local split, err = rex.session.new_split{
     anchor_id = ctx.block_id,
-    direction = cfg.split_direction or "right",
-    ratio = cfg.split_ratio or 50,
+    direction = dir,
+    side = side,
+    ratio = ratio,
     focus = true,
     layout = rex.layout.block{
       flavor = SHELL,
-      options = { command = argv, cwd = cwd },
+      options = { command = argv, cwd = cwd, interactive = true },
     },
   }
   if err then error(err, 0) end
@@ -105,7 +134,7 @@ function M.define(cfg)
     title = "Atuin: Switch Coding Harness",
     category = "Atuin",
     description = "Save recent Atuin history + git context into synced KV and launch another harness in a new pane.",
-    keywords = "atuin harness claude codex opencode gemini handoff switch",
+    keywords = "atuin harness claude codex opencode gemini agy handoff switch",
     args = { harness = "string?", target = "string?", note = "string?" },
     run = function(ctx, args)
       local key, spec = pick_harness(cfg, args.harness)
@@ -123,7 +152,10 @@ function M.define(cfg)
         note = args.note,
         history = hist,
       })
-      atuin.kv_set(cfg, handoff_key, payload)
+      local _, kv_err = atuin.kv_set(cfg, handoff_key, payload)
+      if kv_err and type(rex) == "table" and type(rex.log) == "function" then
+        rex.log("warn", "rex-atuin: kv_set skipped (" .. tostring(kv_err) .. ")")
+      end
       local argv = wrap_shell_env({
         REX_ATUIN_HANDOFF_KEY = handoff_key,
         REX_ATUIN_FROM_BLOCK = ctx.block_id or "",
@@ -179,9 +211,10 @@ function M.define(cfg)
           local hkey = "handoff/" .. (cwd:match("([^/]+)$") or "default")
           local git = atuin.git_context(cwd)
           local hist = atuin.recent_history(cfg, cwd, { limit = cfg.history_limit })
-          atuin.kv_set(cfg, hkey, atuin.build_handoff_payload(cfg, {
+          local _, err = atuin.kv_set(cfg, hkey, atuin.build_handoff_payload(cfg, {
             cwd = cwd, branch = git.branch, session_id = ctx.session_id, block_id = ctx.block_id, history = hist,
           }))
+          if err then error(err, 0) end
           return { saved = hkey, cwd = cwd }
         end
         chosen = picked
@@ -283,16 +316,16 @@ function M.define(cfg)
     category = "Atuin",
     description = "Pick a captured coding-agent thread from `atuin threads` and resume it in a new split pane.",
     keywords = "atuin threads resume ai harness",
-    args = { id = "string?", target = "string?", limit = "integer?" },
+    args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?" },
     run = function(ctx, args)
       local cwd = pane_cwd(ctx)
       local chosen = args.id
       if not chosen then
-        local threads = atuin.threads_list(cfg, args.limit or 25)
+        local threads = atuin.threads_list(cfg, { limit = args.limit or 25, workspace = args.workspace })
         if #threads == 0 then return { message = "no captured Atuin threads found" } end
         local items = {}
         for _, t in ipairs(threads) do
-          items[#items + 1] = { id = t.id, title = t.summary, subtitle = t.id, icon = "bubble.left.and.bubble.right" }
+          items[#items + 1] = { id = t.id, title = t.summary, subtitle = t.subtitle or t.id, icon = "bubble.left.and.bubble.right" }
         end
         local why
         chosen, why = rex.ui.pick{ title = "Atuin Agent Threads", placeholder = "Pick a thread to resume", items = items }

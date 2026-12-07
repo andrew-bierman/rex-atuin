@@ -1,4 +1,4 @@
--- Minimal Atuin 18.x CLI bridge (history search, synced KV handoffs, scripts/runbooks, AI threads).
+-- Atuin 18.x CLI bridge (history search, synced KV handoffs, scripts/runbooks, AI threads).
 local M = {}
 
 function M.shell_quote(s)
@@ -14,6 +14,19 @@ function M.join_argv(argv)
 end
 
 local function exec_capture(argv)
+  -- Inside Rex, prefer rex.exec (no shell, structured stdout/stderr/code, bounded timeout).
+  if type(rex) == "table" and type(rex.exec) == "function" then
+    local r, xerr = rex.exec(argv, { timeout = 15 })
+    if not r then
+      return nil, tostring(xerr or "rex.exec failed")
+    end
+    if not r.ok then
+      local why = (r.stderr and r.stderr ~= "" and r.stderr) or (r.stdout and r.stdout ~= "" and r.stdout) or ("exit " .. tostring(r.code))
+      return nil, tostring(why):gsub("%s+$", "")
+    end
+    return r.stdout or "", nil
+  end
+
   local cmd = M.join_argv(argv) .. " 2>/dev/null"
   local fh, err = io.popen(cmd, "r")
   if not fh then
@@ -108,7 +121,14 @@ function M.kv_list(cfg)
   if not out then
     return {}, err
   end
-  return split_lines(out), nil
+  local keys = {}
+  for _, line in ipairs(split_lines(out)) do
+    local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
+    if trimmed ~= "" and not trimmed:match("^No keys found") then
+      keys[#keys + 1] = trimmed
+    end
+  end
+  return keys, nil
 end
 
 function M.scripts_list(cfg)
@@ -119,7 +139,11 @@ function M.scripts_list(cfg)
   local scripts = {}
   for _, line in ipairs(split_lines(out)) do
     local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
-    if trimmed ~= "" and not trimmed:match("^NAME[%s]") and not trimmed:match("^%-+$") then
+    if trimmed ~= ""
+      and not trimmed:match("^No scripts found")
+      and not trimmed:match("^NAME[%s]")
+      and not trimmed:match("^%-+$")
+    then
       local name, desc = trimmed:match("^([^%s]+)%s+(.+)$")
       scripts[#scripts + 1] = {
         name = name or trimmed,
@@ -130,30 +154,85 @@ function M.scripts_list(cfg)
   return scripts, nil
 end
 
-function M.threads_list(cfg, limit)
-  local argv = { cfg.atuin_bin, "threads", "list" }
-  if limit then
-    argv[#argv + 1] = "--limit"
-    argv[#argv + 1] = tostring(limit)
-  end
-  local out, err = exec_capture(argv)
-  if not out then
-    return {}, err
-  end
+local function parse_threads_plain(out)
   local threads = {}
   for _, line in ipairs(split_lines(out)) do
     local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
-    if trimmed ~= "" and not trimmed:match("^ID[%s]") and not trimmed:match("^%-+$") then
+    if trimmed ~= ""
+      and not trimmed:match("^No threads found")
+      and not trimmed:match("^ID[%s]")
+      and not trimmed:match("^%-+$")
+    then
       local id, rest = trimmed:match("^([^%s]+)%s*(.*)$")
       if id then
         threads[#threads + 1] = {
           id = id,
           summary = rest ~= "" and rest or id,
+          subtitle = id,
         }
       end
     end
   end
-  return threads, nil
+  return threads
+end
+
+function M.threads_list(cfg, opts)
+  if type(opts) == "number" then
+    opts = { limit = opts }
+  else
+    opts = opts or {}
+  end
+
+  local use_json = type(rex) == "table" and type(rex.json) == "table" and type(rex.json.decode) == "function"
+  local argv = { cfg.atuin_bin, "threads", "list" }
+  if opts.workspace and opts.workspace ~= "" then
+    argv[#argv + 1] = "--workspace"
+    argv[#argv + 1] = opts.workspace
+  end
+  if opts.exclude_subagents ~= nil and opts.exclude_subagents or (opts.exclude_subagents == nil and cfg.exclude_subagents) then
+    argv[#argv + 1] = "--exclude-subagents"
+  end
+  if opts.limit then
+    argv[#argv + 1] = "--limit"
+    argv[#argv + 1] = tostring(opts.limit)
+  end
+  if use_json then
+    argv[#argv + 1] = "--style"
+    argv[#argv + 1] = "json"
+  end
+
+  local out, err = exec_capture(argv)
+  if not out then
+    return {}, err
+  end
+
+  if use_json then
+    local decoded, derr = rex.json.decode(out)
+    if type(decoded) == "table" then
+      local threads = {}
+      for _, t in ipairs(decoded) do
+        local id = t.atuin_id or t.id or t.session_id
+        if id and id ~= "" then
+          local title = (t.title and t.title ~= "" and t.title) or (t.preview and t.preview ~= "" and t.preview:sub(1, 80)) or id
+          local meta = {}
+          if t.harness and t.harness ~= "" then meta[#meta + 1] = t.harness end
+          if t.message_count then meta[#meta + 1] = tostring(t.message_count) .. " msgs" end
+          if t.cwd and t.cwd ~= "" then meta[#meta + 1] = t.cwd end
+          threads[#threads + 1] = {
+            id = id,
+            summary = title,
+            subtitle = #meta > 0 and table.concat(meta, " · ") or id,
+            harness = t.harness,
+            cwd = t.cwd,
+          }
+        end
+      end
+      return threads, nil
+    end
+    -- Fall through cleanly if JSON decode failed on non-JSON mock/output.
+  end
+
+  return parse_threads_plain(out), nil
 end
 
 function M.build_handoff_payload(cfg, meta)

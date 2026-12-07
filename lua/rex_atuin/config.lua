@@ -24,10 +24,13 @@ function M.defaults()
   return {
     atuin_bin = os.getenv("REX_ATUIN_BIN") or "atuin",
     target = "split", -- "split" (same window, new pane) | "same_pane" | "new_window"
-    split_direction = "right", -- "right" | "below" | "left" | "above"
-    split_ratio = 50,
+    split_direction = "horizontal", -- "horizontal" | "vertical" (also accepts "right"|"left"|"down"|"up")
+    split_side = "after", -- "after" | "before"
+    split_ratio = 0.5, -- 0.0..1.0 (values > 1 like 50 are normalized to 0.5)
     history_limit = 8,
     kv_namespace = "rex-atuin",
+    exclude_subagents = true,
+    keys = {}, -- e.g. { atuin_switch_harness = "ctrl+alt+a" }
     harness_order = { "claude", "codex", "opencode", "gemini", "agy" },
     harnesses = copy_table(DEFAULT_HARNESSES),
   }
@@ -42,6 +45,10 @@ function M.merge(opts)
     if k == "harnesses" and type(v) == "table" then
       for hk, hv in pairs(v) do
         cfg.harnesses[hk] = copy_table(hv)
+      end
+    elseif k == "keys" and type(v) == "table" then
+      for ak, binding in pairs(v) do
+        cfg.keys[ak] = binding
       end
     elseif v ~= nil then
       cfg[k] = v
