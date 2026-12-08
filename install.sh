@@ -27,7 +27,10 @@ fi
 
 REF="${REF:-$(git -C "$PLUGIN_DIR" -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n1)}"
 [ -n "$REF" ] || REF="$(git -C "$PLUGIN_DIR" symbolic-ref --short -q refs/remotes/origin/HEAD | sed 's#^origin/##')"
-git -C "$PLUGIN_DIR" -c advice.detachedHead=false checkout -q "$REF"
+# A branch name must track origin, or a re-run would stay on the old local commit.
+TARGET="$REF"
+git -C "$PLUGIN_DIR" rev-parse -q --verify "refs/remotes/origin/$REF" >/dev/null && TARGET="origin/$REF"
+git -C "$PLUGIN_DIR" -c advice.detachedHead=false checkout -q "$TARGET"
 echo "==> installed rex-atuin $REF ($(git -C "$PLUGIN_DIR" rev-parse --short HEAD)) in $PLUGIN_DIR"
 
 if [ -f "$INIT" ] && grep -q 'plugins.rex-atuin' "$INIT"; then
