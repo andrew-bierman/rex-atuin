@@ -111,6 +111,18 @@ if [ -n "$LUA_BIN" ]; then
   done
   echo "SESSION_WRAP_OK"
 
+  # install.sh: fresh install into a throwaway config dir, keep existing init.lua content, idempotent on re-run.
+  INSTALL_CFG="$FAKE_BIN/rexcfg"
+  mkdir -p "$INSTALL_CFG"
+  printf -- '-- user line\n' > "$INSTALL_CFG/init.lua"
+  for _ in 1 2; do
+    REX_CONFIG_DIR="$INSTALL_CFG" REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" bash "$ROOT/install.sh" >/dev/null
+  done
+  [ -f "$INSTALL_CFG/plugins/rex-atuin/lua/rex_atuin/init.lua" ] || { echo "install.sh: plugin not cloned" >&2; exit 1; }
+  grep -q '^-- user line$' "$INSTALL_CFG/init.lua" || { echo "install.sh: clobbered init.lua" >&2; exit 1; }
+  [ "$(grep -c 'plugins.rex-atuin' "$INSTALL_CFG/init.lua")" = "1" ] || { echo "install.sh: not idempotent" >&2; exit 1; }
+  echo "INSTALL_SH_OK"
+
   FAKE_EMPTY_SCRIPTS=1 FAKE_EMPTY_KV=1 REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
     package.path = "'"$ROOT"'/lua/?.lua;" .. package.path
     local cfg = require("rex_atuin.config").merge({})

@@ -9,6 +9,18 @@ Rex Lua plugin integrating [Atuin](https://github.com/atuinsh/atuin) for coding-
 
 ## Install
 
+One command installs the latest release into `~/.config/rex/plugins/rex-atuin`, adds the `setup` block to your `init.lua` (only if it isn't there already), and validates the config:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/andrew-bierman/rex-atuin/main/install.sh | bash
+rex config reload
+```
+
+Or, from a clone: `bash install.sh`. Re-running it updates the plugin and never duplicates the config block. Pin a version with `REF=v0.1.5 bash install.sh`; use another Rex config directory with `REX_CONFIG_DIR=...`.
+
+<details>
+<summary>Manual install</summary>
+
 1. Clone into Rex's plugin directory:
 
    ```sh
@@ -36,6 +48,20 @@ Rex Lua plugin integrating [Atuin](https://github.com/atuinsh/atuin) for coding-
    rex config check
    rex config reload
    ```
+
+</details>
+
+## Usage
+
+Run an action from the Rex command palette (category "Atuin") or with `rex do`:
+
+```sh
+rex do atuin_switch_harness        # hand off to the next available harness
+rex do atuin_handoff save=true     # save this pane's context to synced KV
+rex do atuin_replay failed=true    # browse this directory's failed commands
+```
+
+See [Actions](#actions) for all six.
 
 ## Configuration
 
