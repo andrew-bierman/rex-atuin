@@ -276,7 +276,7 @@ function M.threads_list(cfg, opts)
   end
 
   if use_json then
-    local decoded, derr = rex.json.decode(out)
+    local decoded = rex.json.decode(out)
     if type(decoded) == "table" then
       local threads = {}
       for _, t in ipairs(decoded) do
