@@ -89,6 +89,28 @@ if [ -n "$LUA_BIN" ]; then
     a.kv_set(cfg, "handoff/demo", payload)
   '
 
+  # recent_history must supply ATUIN_SESSION when absent (rex.exec path) and leave argv alone when set.
+  for session in "" "already-set"; do
+    ATUIN_SESSION="$session" SESSION_CASE="$session" "$LUA_BIN" -e '
+      package.path = "'"$ROOT"'/lua/?.lua;" .. package.path
+      local seen
+      _G.rex = { exec = function(argv)
+        if argv[1] == "/bin/test" then return { ok = false, code = 1 } end
+        seen = argv
+        return { ok = true, code = 0, stdout = "", stderr = "" }
+      end }
+      local cfg = require("rex_atuin.config").merge({})
+      require("rex_atuin.atuin").recent_history(cfg, "/tmp", { limit = 1 })
+      if os.getenv("SESSION_CASE") == "" then
+        assert(seen[1] == "/usr/bin/env" and seen[2]:match("^ATUIN_SESSION=%x+$") and #seen[2] == 46, "expected env ATUIN_SESSION wrapper")
+        assert(seen[3] == "atuin" and seen[4] == "search")
+      else
+        assert(seen[1] == "atuin" and seen[2] == "search", "argv must be untouched when ATUIN_SESSION is set")
+      end
+    '
+  done
+  echo "SESSION_WRAP_OK"
+
   FAKE_EMPTY_SCRIPTS=1 FAKE_EMPTY_KV=1 REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
     package.path = "'"$ROOT"'/lua/?.lua;" .. package.path
     local cfg = require("rex_atuin.config").merge({})

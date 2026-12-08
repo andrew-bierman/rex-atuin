@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -14,3 +17,18 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y lua5.4
       - name: Run Lua unit checks
         run: bash tests/smoke.sh
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install luacheck
+        run: sudo apt-get update && sudo apt-get install -y lua-check
+      - run: luacheck lua init.lua tests
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Real-atuin e2e (containerized)
+        run: bash tests/e2e.sh

@@ -60,7 +60,7 @@ All `setup(opts)` keys are optional:
 | Action | Args | Description |
 | --- | --- | --- |
 | `atuin_switch_harness` | `harness?`, `target?`, `note?`, `pick?` | Save recent directory Atuin history + git context into `atuin kv` and launch a harness with `REX_ATUIN_HANDOFF_KEY`. With no `harness`, launches the **active [agent-run](https://github.com/andrew-bierman/dotfiles/blob/main/docs/guides/agent-run.md) profile's first non-exhausted entry** (e.g. `agy --model claude-sonnet-5-5-medium`; exhaustion comes from `~/.cache/agent-run/exhausted.json`, `github-copilot/*` skipped). Falls back to the picker when no profile is available; `pick=true` forces the picker. |
-| `atuin_switch_profile` | `profile?` | Pick the active agent-run profile from `atuin kv` namespace `agent-run` (key `profiles`; offline fallback `~/.config/agent-run/profiles.json`), write key `active`, and show the resulting chain. Needs `rex.json.decode` and `agent-run` from andrew-bierman/dotfiles (`agent-run init` seeds profiles). |
+| `atuin_switch_profile` | `profile?` | Pick the active agent-run profile from `atuin kv` namespace `agent-run` (key `profiles`; offline fallback `~/.config/agent-run/profiles.json`), write key `active`, and show the resulting chain. Optional: needs `rex.json.decode` and a profile set stored under the `agent-run` KV namespace (or the JSON fallback file above). Without profiles, `atuin_switch_harness` just shows the picker. |
 | `atuin_handoff` | `key?`, `save?`, `target?`, `note?` | Save the current pane's context to `atuin kv` (`save=true`), or pick and resume a synced handoff from another machine. |
 | `atuin_replay` | `failed?`, `target?`, `limit?` | Browse directory-scoped Atuin shell history (all or failed only) and run in a split or paste to the prompt. |
 | `atuin_runbooks` | `name?`, `target?` | Pick and run a synced Atuin script/runbook (`atuin scripts list` / `atuin scripts run`). |
@@ -79,6 +79,8 @@ rex do atuin_threads limit=15
 
 ## Limitations
 
+- `atuin_switch_profile` and the profile-driven default of `atuin_switch_harness` need an agent-run profile set (see the action table); both degrade to the picker without one.
+- `atuin_handoff` and `atuin_switch_harness` write to your **synced** Atuin KV: the harness, working directory, git branch, Rex session/block IDs, your optional note, and the last `history_limit` shell commands run in that directory. Commands can contain secrets, so lower `history_limit` (or set it to `0`) if that is a concern, and delete a handoff with `atuin kv delete --namespace rex-atuin <key>` (default key: `handoff/<directory-name>`).
 - `atuin_handoff`, `atuin_runbooks`, and `atuin_threads` require an Atuin `18.x` binary with `kv`, `scripts`, and `threads` subcommands available on `PATH` (or configured via `atuin_bin`).
 - `split` and `same_pane` targets require an active Rex session and block; pass `target=new_window` when invoking from outside a pane.
 - `rex.ui.pick` requires a connected Rex client that supports interactive prompts.
@@ -86,8 +88,13 @@ rex do atuin_threads limit=15
 ## Development & Tests
 
 ```sh
-bash tests/smoke.sh
+bash tests/smoke.sh   # rex config check + Lua unit checks against a fake atuin
+bash tests/e2e.sh     # real atuin 18.x on Linux in Docker (no network, read-only repo, throwaway HOME)
 ```
+
+![e2e run (demo data)](docs/e2e.png)
+
+The e2e run never touches your host's Atuin data. Rex itself is macOS-only, so it covers the Atuin layer (history, KV, scripts), not `rex do`.
 
 ## Related projects
 

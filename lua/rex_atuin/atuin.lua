@@ -109,6 +109,17 @@ end
 function M.recent_history(cfg, cwd, opts)
   opts = opts or {}
   local argv = { cfg.atuin_bin, "search" }
+  -- `atuin search` aborts without $ATUIN_SESSION (normally exported by the shell hook). rex.exec
+  -- and popen don't inherit a pane shell's, so supply a throwaway one via env(1).
+  local session = os.getenv("ATUIN_SESSION")
+  if not session or session == "" then
+    local bin = cfg.atuin_bin
+    if type(rex) == "table" and rex.exec ~= nil then bin = resolve_bin(bin) end
+    math.randomseed(os.time())
+    argv = { "/usr/bin/env", string.format("ATUIN_SESSION=%08x%08x%08x%08x",
+      math.random(0, 0x7fffffff), math.random(0, 0x7fffffff), math.random(0, 0x7fffffff), math.random(0, 0x7fffffff)),
+      bin, "search" }
+  end
   if cwd and cwd ~= "" then
     argv[#argv + 1] = "--cwd"
     argv[#argv + 1] = cwd
@@ -265,7 +276,7 @@ function M.threads_list(cfg, opts)
   end
 
   if use_json then
-    local decoded, derr = rex.json.decode(out)
+    local decoded = rex.json.decode(out)
     if type(decoded) == "table" then
       local threads = {}
       for _, t in ipairs(decoded) do
