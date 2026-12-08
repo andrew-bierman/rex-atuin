@@ -88,8 +88,11 @@ rex do atuin_threads limit=15
 ## Development & Tests
 
 ```sh
-bash tests/smoke.sh
+bash tests/smoke.sh   # rex config check + Lua unit checks against a fake atuin
+bash tests/e2e.sh     # real atuin 18.x on Linux in Docker (no network, read-only repo, throwaway HOME)
 ```
+
+The e2e run never touches your host's Atuin data. Rex itself is macOS-only, so it covers the Atuin layer (history, KV, scripts), not `rex do`.
 
 ## Related projects
 

@@ -9,3 +9,7 @@ run = "mkdir -p $TMPDIR && rex config check tests/config.lua"
 [tasks.test]
 description = "Run unit and smoke checks against a throwaway Rex session"
 run = "mkdir -p $TMPDIR && bash tests/smoke.sh"
+
+[tasks.e2e]
+description = "Run the real-atuin e2e tests in a network-less, read-only Docker container"
+run = "bash tests/e2e.sh"
