@@ -1,6 +1,11 @@
 # rex-atuin
 
-Rex Lua plugin integrating [Atuin](https://github.com/atuinsh/atuin) for seamless coding-harness switching, cross-machine handoffs, repo-scoped history replay, synced runbooks, and captured agent thread resumption.
+Rex Lua plugin integrating [Atuin](https://github.com/atuinsh/atuin) for coding-harness switching, cross-machine handoffs, repo-scoped history replay, synced runbooks, and captured agent thread resumption.
+
+## Prerequisites
+
+- [Atuin](https://github.com/atuinsh/atuin) `18.x` with `kv`, `scripts`, and `threads` support
+- [Rex](https://www.superlogical.com/rex) `1.0+`
 
 ## Install
 
@@ -32,16 +37,66 @@ Rex Lua plugin integrating [Atuin](https://github.com/atuinsh/atuin) for seamles
    rex config reload
    ```
 
+## Configuration
+
+All `setup(opts)` keys are optional:
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `atuin_bin` | `$REX_ATUIN_BIN` or `"atuin"` | Path or binary name for the Atuin CLI. |
+| `target` | `"split"` | Where to open launched commands: `"split"`, `"same_pane"`, or `"new_window"`. |
+| `split_direction` | `"horizontal"` | Split direction: `"horizontal"`, `"vertical"`, or `"right"` / `"left"` / `"down"` / `"up"`. |
+| `split_side` | `"after"` | Side for new splits: `"after"` or `"before"`. |
+| `split_ratio` | `0.5` | Split ratio (`0.0`..`1.0`; values `> 1` such as `50` are normalized). |
+| `history_limit` | `8` | Number of recent directory commands included in saved handoffs. |
+| `kv_namespace` | `"rex-atuin"` | Atuin KV namespace used for handoffs. |
+| `exclude_subagents` | `true` | Exclude subagent entries when listing Atuin history/threads. |
+| `keys` | `{}` | Map of action name to keybinding passed to `rex.bind`, e.g. `{ atuin_switch_harness = "ctrl+alt+a" }`. |
+| `harness_order` | `{ "claude", "codex", "opencode", "gemini", "agy" }` | Display order in the `atuin_switch_harness` picker. |
+| `harnesses` | Built-in `claude`, `codex`, `opencode`, `gemini`, `agy` | Map of harness key to `{ label, cmd, subtitle }`; merged with defaults. |
+
 ## Actions
 
-- `atuin_switch_harness` — Pick a coding harness (`claude`, `codex`, `opencode`, `gemini`, `agy`), save recent directory Atuin history + git context into `atuin kv`, and open the harness in a new split pane (default) with `REX_ATUIN_HANDOFF_KEY`.
-- `atuin_handoff` — Save the current pane's context to `atuin kv`, or resume a synced handoff from another machine.
-- `atuin_replay` — Browse directory-scoped Atuin shell history (`all` or `failed=true`) and run in a split pane or paste into the prompt.
-- `atuin_runbooks` — Pick and run synced Atuin scripts/runbooks (`atuin scripts list` / `atuin scripts run`).
-- `atuin_threads` — Browse and resume captured AI coding threads (`atuin threads list` / `atuin threads resume`).
+| Action | Args | Description |
+| --- | --- | --- |
+| `atuin_switch_harness` | `harness?`, `target?`, `note?` | Pick a coding harness, save recent directory Atuin history + git context into `atuin kv`, and launch it with `REX_ATUIN_HANDOFF_KEY`. |
+| `atuin_handoff` | `key?`, `save?`, `target?`, `note?` | Save the current pane's context to `atuin kv` (`save=true`), or pick and resume a synced handoff from another machine. |
+| `atuin_replay` | `failed?`, `target?`, `limit?` | Browse directory-scoped Atuin shell history (all or failed only) and run in a split or paste to the prompt. |
+| `atuin_runbooks` | `name?`, `target?` | Pick and run a synced Atuin script/runbook (`atuin scripts list` / `atuin scripts run`). |
+| `atuin_threads` | `id?`, `target?`, `limit?`, `workspace?` | Browse and resume captured AI coding threads (`atuin threads list` / `atuin threads resume`). |
+
+Examples via `rex do`:
+
+```sh
+rex do atuin_switch_harness harness=codex note="investigate failing CI"
+rex do atuin_handoff save=true key=handoff/my-repo
+rex do atuin_handoff key=handoff/my-repo target=new_window
+rex do atuin_replay failed=true limit=20
+rex do atuin_runbooks name=deploy-staging
+rex do atuin_threads limit=15
+```
+
+## Limitations
+
+- `atuin_handoff`, `atuin_runbooks`, and `atuin_threads` require an Atuin `18.x` binary with `kv`, `scripts`, and `threads` subcommands available on `PATH` (or configured via `atuin_bin`).
+- `split` and `same_pane` targets require an active Rex session and block; pass `target=new_window` when invoking from outside a pane.
+- `rex.ui.pick` requires a connected Rex client that supports interactive prompts.
 
 ## Development & Tests
 
 ```sh
 bash tests/smoke.sh
 ```
+
+## Related projects
+
+Other Rex plugins:
+
+- [rex-markdown](https://github.com/andrew-bierman/rex-markdown): show a Markdown file in a split beside your terminal with live reload.
+- [rex-ledger](https://github.com/andrew-bierman/rex-ledger): an activity ledger of the commands run in each pane.
+- [rex-composer](https://github.com/andrew-bierman/rex-composer): a multi-line command composer in a split.
+- [rex-blocks](https://github.com/andrew-bierman/rex-blocks): keyboard-driven command blocks over ledger data.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
