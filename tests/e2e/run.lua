@@ -3,7 +3,11 @@ package.path = "/repo/lua/?.lua;" .. package.path
 local cfg = require("rex_atuin.config").merge({})
 local a = require("rex_atuin.atuin")
 
-local function sh(cmd) assert(os.execute(cmd .. " >/dev/null 2>&1"), "setup failed: " .. cmd) end
+-- LuaJIT's os.execute returns the exit code (0 is truthy in Lua), Lua 5.2+ returns true.
+local function sh(cmd)
+  local ok = os.execute(cmd .. " >/dev/null 2>&1")
+  assert(ok == true or ok == 0, "setup failed: " .. cmd)
+end
 local function check(name, cond, detail)
   if not cond then error("FAIL " .. name .. (detail and (": " .. tostring(detail)) or ""), 0) end
   print("ok   " .. name)
