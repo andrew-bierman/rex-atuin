@@ -176,6 +176,20 @@ local function pick_harness(cfg, explicit)
   return chosen, cfg.harnesses[chosen]
 end
 
+local function harness_argv(spec, key, model)
+  local argv = {}
+  for _, a in ipairs(spec.cmd or { key }) do argv[#argv + 1] = a end
+  if model and model ~= "" and model ~= "default" then
+    if key == "codex" then
+      argv[#argv + 1] = "-m"
+    else -- agy, opencode, gemini, claude all take --model
+      argv[#argv + 1] = "--model"
+    end
+    argv[#argv + 1] = model
+  end
+  return argv
+end
+
 local function default_handoff_key(cwd)
   local slug = (cwd or ""):gsub("/+$", ""):match("([^/]+)$")
   return "handoff/" .. (slug and slug ~= "" and slug or "default")
@@ -205,24 +219,87 @@ function M.define(cfg)
     category = "Atuin",
     description = "Save recent Atuin history + git context into synced KV and launch another harness in a new pane.",
     keywords = "atuin harness claude codex opencode gemini agy handoff switch",
-    args = { harness = "string?", target = "string?", note = "string?" },
+    args = { harness = "string?", target = "string?", note = "string?", pick = "boolean?" },
     run = function(ctx, args)
-      local key, spec = pick_harness(cfg, args.harness)
+      local key, spec, model, via_profile
+      if not args.harness and not args.pick then
+        -- No explicit harness: use the active agent-run profile's first non-exhausted entry.
+        local profiles, active = atuin.agent_run_profiles(cfg)
+        local entry = profiles and atuin.agent_run_first_entry(profiles[active])
+        if entry and cfg.harnesses[entry.harness] then
+          key, spec, model, via_profile = entry.harness, cfg.harnesses[entry.harness], entry.model, active
+        end
+      end
+      if not key then
+        key, spec = pick_harness(cfg, args.harness)
+      end
       if not key then return end
       local cwd = pane_cwd(ctx)
       local handoff_key, kv_err = save_handoff(cfg, ctx, cwd, nil, key, args.note)
       if kv_err and type(rex) == "table" and rex.log ~= nil then
         rex.log("warn", "rex-atuin: kv_set skipped (" .. tostring(kv_err) .. ")")
       end
-      local out = split_or_open(cfg, ctx, args.target, spec.cmd or { key }, cwd, {
+      local out = split_or_open(cfg, ctx, args.target, harness_argv(spec, key, model), cwd, {
         env = {
           REX_ATUIN_HANDOFF_KEY = handoff_key,
           REX_ATUIN_FROM_BLOCK = ctx and ctx.block_id or "",
         },
       })
       out.harness = key
+      out.model = model
+      out.profile = via_profile
       out.handoff_key = handoff_key
       return out
+    end,
+  }
+
+  rex.action{
+    name = "atuin_switch_profile",
+    title = "Atuin: Switch Agent-Run Profile",
+    category = "Atuin",
+    description = "Pick the active agent-run model/harness fallback profile (synced via atuin kv namespace agent-run) and show its chain.",
+    keywords = "atuin agent-run profile model harness quota fallback chain switch",
+    args = { profile = "string?" },
+    run = function(_, args)
+      local profiles, active, err = atuin.agent_run_profiles(cfg)
+      if not profiles then return { message = tostring(err) } end
+      local chosen = args.profile
+      if not chosen then
+        local names = {}
+        for name in pairs(profiles) do names[#names + 1] = name end
+        table.sort(names)
+        local items = {}
+        for _, name in ipairs(names) do
+          local ids = {}
+          for _, e in ipairs(profiles[name].chain or {}) do ids[#ids + 1] = atuin.entry_id(e) end
+          items[#items + 1] = {
+            id = name,
+            title = (name == active and "* " or "") .. name,
+            subtitle = table.concat(ids, " > "),
+            icon = "arrow.triangle.swap",
+          }
+        end
+        local why
+        chosen, why = rex.ui.pick{ title = "Agent-Run Profile (active: " .. active .. ")", placeholder = "Pick the active profile", items = items }
+        if not chosen then
+          if why == "cancelled" then return end
+          error("pick profile failed: " .. tostring(why), 0)
+        end
+      end
+      if not profiles[chosen] then
+        return { message = "unknown agent-run profile: " .. tostring(chosen) }
+      end
+      local _, set_err = atuin.agent_run_set_active(cfg, chosen)
+      if set_err then error("could not write active profile: " .. tostring(set_err), 0) end
+      local ids = {}
+      for _, e in ipairs(profiles[chosen].chain or {}) do ids[#ids + 1] = atuin.entry_id(e) end
+      local first = atuin.agent_run_first_entry(profiles[chosen])
+      return {
+        profile = chosen,
+        chain = ids,
+        first = first and atuin.entry_id(first) or nil,
+        message = "agent-run profile: " .. chosen .. " -> " .. table.concat(ids, " > "),
+      }
     end,
   }
 

@@ -166,6 +166,73 @@ if [ -n "$LUA_BIN" ]; then
 
     print("LUA_UNIT_OK")
   '
+
+  HOME="$FAKE_BIN/home" REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
+    package.path = "'"$ROOT"'/lua/?.lua;" .. package.path
+    local defined, last_split, last_set = {}, nil, nil
+    local profiles = {
+      default = { chain = { { harness = "agy", model = "claude-sonnet-5-5-medium" }, { harness = "codex", model = "default" } } },
+      monitors = { chain = { { harness = "agy", model = "claude-sonnet-5-5-low" }, { harness = "codex", model = "default" } } },
+    }
+    local exhausted = {}
+    local active = "default"
+    local function future() return (os.time() + 3600) * 1000 end
+    _G.rex = {
+      exec = setmetatable({}, { __call = function(_, argv)
+        local out = ""
+        if argv[2] == "kv" and argv[3] == "get" then
+          local ns, key = argv[5], argv[6]
+          assert(ns == "agent-run" or argv[7] == nil, "unexpected kv get")
+          if key == "profiles" then out = "PROFILES" elseif key == "active" then out = active end
+        elseif argv[2] == "kv" and argv[3] == "set" then
+          last_set = argv
+        elseif argv[1] == "/bin/cat" and argv[2]:find("exhausted.json", 1, true) then
+          out = "EX"
+        end
+        return { ok = true, code = 0, stdout = out, stderr = "" }
+      end }),
+      json = { decode = function(t) if t == "PROFILES" then return profiles elseif t == "EX" then return exhausted end end },
+      log = function() end,
+      action = function(spec) defined[spec.name] = spec end,
+      call = function() return { foreground = { cwd = "/tmp/demo" } } end,
+      layout = { block = function(spec) return spec end },
+      session = { new_split = function(spec) last_split = spec; return { block_ids = { "blk-new" } } end },
+      ui = { pick = function(o) return "monitors" end },
+    }
+    local cfg = require("rex_atuin.config").merge({})
+    require("rex_atuin.actions").define(cfg)
+    local ctx = { session_id = "s", block_id = "b" }
+
+    -- no explicit harness: first entry of active profile, with model flag
+    local r = defined.atuin_switch_harness.run(ctx, {})
+    assert(r.harness == "agy" and r.profile == "default" and r.model == "claude-sonnet-5-5-medium", "profile head")
+    local cmd = last_split.layout.options.command
+    assert(cmd[1] == "agy" and cmd[2] == "--model" and cmd[3] == "claude-sonnet-5-5-medium", "agy model flag")
+
+    -- agy exhausted -> codex (default model adds no flag)
+    exhausted["agy/*"] = { ["until"] = future() }
+    r = defined.atuin_switch_harness.run(ctx, {})
+    assert(r.harness == "codex" and #last_split.layout.options.command == 1, "skip exhausted harness")
+
+    -- expired marks are ignored
+    exhausted["agy/*"] = { ["until"] = 1000 }
+    r = defined.atuin_switch_harness.run(ctx, {})
+    assert(r.harness == "agy", "expired mark ignored")
+
+    -- explicit harness still wins
+    r = defined.atuin_switch_harness.run(ctx, { harness = "opencode" })
+    assert(r.harness == "opencode" and r.profile == nil)
+
+    -- profile picker writes active and reports chain
+    local sp = defined.atuin_switch_profile.run(ctx, {})
+    assert(sp.profile == "monitors" and #sp.chain == 2 and sp.chain[1] == "agy/claude-sonnet-5-5-low", "switch profile")
+    assert(last_set[4] == "--namespace" and last_set[5] == "agent-run" and last_set[7] == "active" and last_set[8] == "monitors", "active written")
+    sp = defined.atuin_switch_profile.run(ctx, { profile = "default" })
+    assert(sp.profile == "default" and last_set[8] == "default")
+    print(defined.atuin_switch_profile.run(ctx, { profile = "nope" }).message)
+
+    print("AGENT_RUN_UNIT_OK")
+  '
 else
   echo "lua/luajit not on PATH; skipped standalone Lua assertion"
 fi

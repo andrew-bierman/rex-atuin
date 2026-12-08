@@ -59,7 +59,8 @@ All `setup(opts)` keys are optional:
 
 | Action | Args | Description |
 | --- | --- | --- |
-| `atuin_switch_harness` | `harness?`, `target?`, `note?` | Pick a coding harness, save recent directory Atuin history + git context into `atuin kv`, and launch it with `REX_ATUIN_HANDOFF_KEY`. |
+| `atuin_switch_harness` | `harness?`, `target?`, `note?`, `pick?` | Save recent directory Atuin history + git context into `atuin kv` and launch a harness with `REX_ATUIN_HANDOFF_KEY`. With no `harness`, launches the **active [agent-run](https://github.com/andrew-bierman/dotfiles/blob/main/docs/guides/agent-run.md) profile's first non-exhausted entry** (e.g. `agy --model claude-sonnet-5-5-medium`; exhaustion comes from `~/.cache/agent-run/exhausted.json`, `github-copilot/*` skipped). Falls back to the picker when no profile is available; `pick=true` forces the picker. |
+| `atuin_switch_profile` | `profile?` | Pick the active agent-run profile from `atuin kv` namespace `agent-run` (key `profiles`; offline fallback `~/.config/agent-run/profiles.json`), write key `active`, and show the resulting chain. Needs `rex.json.decode` and `agent-run` from andrew-bierman/dotfiles (`agent-run init` seeds profiles). |
 | `atuin_handoff` | `key?`, `save?`, `target?`, `note?` | Save the current pane's context to `atuin kv` (`save=true`), or pick and resume a synced handoff from another machine. |
 | `atuin_replay` | `failed?`, `target?`, `limit?` | Browse directory-scoped Atuin shell history (all or failed only) and run in a split or paste to the prompt. |
 | `atuin_runbooks` | `name?`, `target?` | Pick and run a synced Atuin script/runbook (`atuin scripts list` / `atuin scripts run`). |

@@ -141,15 +141,15 @@ function M.recent_history(cfg, cwd, opts)
   return entries, nil
 end
 
-function M.kv_set(cfg, key, value)
+function M.kv_set(cfg, key, value, namespace)
   return exec_capture({
-    cfg.atuin_bin, "kv", "set", "--namespace", cfg.kv_namespace, "--key", key, value,
+    cfg.atuin_bin, "kv", "set", "--namespace", namespace or cfg.kv_namespace, "--key", key, value,
   })
 end
 
-function M.kv_get(cfg, key)
+function M.kv_get(cfg, key, namespace)
   local out, err = exec_capture({
-    cfg.atuin_bin, "kv", "get", "--namespace", cfg.kv_namespace, key,
+    cfg.atuin_bin, "kv", "get", "--namespace", namespace or cfg.kv_namespace, key,
   })
   if not out then
     return nil, err
@@ -323,6 +323,72 @@ function M.build_handoff_payload(cfg, meta)
     end
   end
   return table.concat(lines, "\n")
+end
+
+-- ---------------------------------------------------------------------------
+-- agent-run profiles (dotfiles bin/agent-run): chains of {harness, model}
+-- entries synced in `atuin kv` namespace "agent-run" (keys: profiles, active).
+-- ---------------------------------------------------------------------------
+local function json_decode(text)
+  if type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil then
+    local ok, v = pcall(rex.json.decode, text)
+    if ok and type(v) == "table" then return v end
+  end
+  return nil
+end
+
+function M.entry_id(entry)
+  local model = entry.model
+  if not model or model == "" then model = "default" end
+  return tostring(entry.harness) .. "/" .. model
+end
+
+local function home_path(rel)
+  return (os.getenv("HOME") or "") .. "/" .. rel
+end
+
+--- Returns profiles (name -> { chain = { {harness, model}, ... } }), active name, err.
+function M.agent_run_profiles(cfg)
+  local ns = cfg.agent_run_namespace or "agent-run"
+  local profiles
+  local raw = M.kv_get(cfg, "profiles", ns)
+  if raw and raw ~= "" then profiles = json_decode(raw) end
+  if not profiles then -- atuin unreachable: fall back to agent-run's local cache
+    local cached = exec_capture({ "/bin/cat", home_path(".config/agent-run/profiles.json") })
+    local doc = cached and json_decode(cached)
+    profiles = doc and doc.profiles
+    if not profiles then return nil, nil, "no agent-run profiles (run `agent-run init`)" end
+  end
+  local active = M.kv_get(cfg, "active", ns)
+  if not active or active == "" or not profiles[active] then active = "default" end
+  return profiles, active, nil
+end
+
+function M.agent_run_set_active(cfg, name)
+  return M.kv_set(cfg, "active", name, cfg.agent_run_namespace or "agent-run")
+end
+
+local function exhausted_map()
+  local out = exec_capture({ "/bin/cat", home_path(".cache/agent-run/exhausted.json") })
+  local doc = out and json_decode(out) or {}
+  local now_ms = os.time() * 1000
+  local live = {}
+  for k, v in pairs(doc) do
+    if type(v) == "table" and (tonumber(v["until"]) or 0) > now_ms then live[k] = true end
+  end
+  return live
+end
+
+--- First chain entry that is not exhausted and not github-copilot/*; nil when none.
+function M.agent_run_first_entry(profile)
+  local ex = exhausted_map()
+  for _, e in ipairs(profile and profile.chain or {}) do
+    local copilot = tostring(e.model or ""):lower():find("^github%-copilot/") ~= nil
+    if not copilot and not ex[M.entry_id(e)] and not ex[tostring(e.harness) .. "/*"] then
+      return e
+    end
+  end
+  return nil
 end
 
 return M
