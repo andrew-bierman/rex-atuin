@@ -46,7 +46,7 @@ LUA
 fi
 
 if command -v rex >/dev/null && [ "$CONFIG_DIR" = "$HOME/.config/rex" ]; then
-  echo "==> rex config check"; rex config check >/dev/null && echo "    ok. Next: rex config reload"
+  echo "==> rex config check"; rex config check >/dev/null || { echo "rex config check failed (the setup block, if added, is in $INIT)" >&2; exit 1; }; echo "    ok. Next: rex config reload"
 else
   echo "==> Next: rex config check && rex config reload"
 fi
