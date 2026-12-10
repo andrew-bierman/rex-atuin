@@ -59,9 +59,10 @@ Run an action from the Rex command palette (category "Atuin") or with `rex do`:
 rex do atuin_switch_harness        # hand off to the next available harness
 rex do atuin_handoff save=true     # save this pane's context to synced KV
 rex do atuin_replay failed=true    # browse this directory's failed commands
+rex do atuin_settings              # view/update synced settings live (no reload)
 ```
 
-See [Actions](#actions) for all six.
+See [Actions](#actions) for all seven.
 
 ## Configuration
 
@@ -91,6 +92,7 @@ All `setup(opts)` keys are optional:
 | `atuin_replay` | `failed?`, `target?`, `limit?` | Browse directory-scoped Atuin shell history (all or failed only) and run in a split or paste to the prompt. |
 | `atuin_runbooks` | `name?`, `target?` | Pick and run a synced Atuin script/runbook (`atuin scripts list` / `atuin scripts run`). |
 | `atuin_threads` | `id?`, `target?`, `limit?`, `workspace?` | Browse and resume captured AI coding threads (`atuin threads list` / `atuin threads resume`). |
+| `atuin_settings` | `key?`, `value?`, `reset?` | Interactive palette UI (`rex.ui.pick` / `rex.ui.input`) to view and update `target`, `split_direction`, `split_side`, `split_ratio`, `history_limit`, and `exclude_subagents`, or reset to `init.lua` defaults. Persists overrides as JSON in `atuin kv` (`namespace = kv_namespace`, `key = settings/overrides`), updates the live in-memory config immediately (no `rex config reload` needed), and syncs across machines. |
 
 Examples via `rex do`:
 
@@ -101,6 +103,8 @@ rex do atuin_handoff key=handoff/my-repo target=new_window
 rex do atuin_replay failed=true limit=20
 rex do atuin_runbooks name=deploy-staging
 rex do atuin_threads limit=15
+rex do atuin_settings key=split_direction value=vertical
+rex do atuin_settings reset=true
 ```
 
 ## Limitations
@@ -114,8 +118,9 @@ rex do atuin_threads limit=15
 ## Development & Tests
 
 ```sh
-bash tests/smoke.sh   # rex config check + Lua unit checks against a fake atuin
-bash tests/e2e.sh     # real atuin 18.x on Linux in Docker (no network, read-only repo, throwaway HOME)
+bash tests/smoke.sh     # rex config check + Lua unit checks against a fake atuin
+bash tests/e2e.sh       # real atuin 18.x on Linux in Docker (all 7 actions + edge cases, no network, throwaway HOME)
+bash tests/e2e_rex.sh   # isolated disposable real Rex server on macOS (all 7 actions end-to-end)
 ```
 
 ![e2e run (demo data)](docs/e2e.png)

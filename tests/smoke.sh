@@ -267,6 +267,189 @@ if [ -n "$LUA_BIN" ]; then
 
     print("AGENT_RUN_UNIT_OK")
   '
+
+  # atuin_settings pick / input / save / load / reset + edge cases
+  REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
+    package.path = "'"$ROOT"'/lua/?.lua;'"$ROOT"'/lua/?/init.lua;" .. package.path
+    local defined = {}
+    local kv_store = {}
+    local pick_queue, input_queue = {}, {}
+    local last_pick_spec, last_input_spec = nil, nil
+    local kv_offline = false
+    local last_split, last_write = nil, nil
+    local test_hist_empty = false
+
+    _G.rex = {
+      exec = setmetatable({}, { __call = function(_, argv)
+        if argv[2] == "kv" then
+          if kv_offline then return { ok = false, code = 1, stdout = "", stderr = "atuin offline" } end
+          local sub = argv[3]
+          if sub == "set" then
+            local ns, k, v = argv[5], argv[7], argv[8]
+            kv_store[ns .. ":" .. k] = v
+            return { ok = true, code = 0, stdout = "", stderr = "" }
+          elseif sub == "get" then
+            local ns, k = argv[5], argv[6]
+            local v = kv_store[ns .. ":" .. k]
+            if not v then return { ok = false, code = 1, stdout = "", stderr = "key not found" } end
+            return { ok = true, code = 0, stdout = v .. "\n", stderr = "" }
+          elseif sub == "delete" then
+            local ns, k = argv[5], argv[6]
+            kv_store[ns .. ":" .. k] = nil
+            return { ok = true, code = 0, stdout = "", stderr = "" }
+          elseif sub == "list" then
+            local ns = argv[5]
+            local out = {}
+            for full_k in pairs(kv_store) do
+              local key = full_k:match("^" .. ns:gsub("%-", "%%-") .. ":(.+)$")
+              if key then out[#out + 1] = key end
+            end
+            table.sort(out)
+            return { ok = true, code = 0, stdout = table.concat(out, "\n"), stderr = "" }
+          end
+        elseif argv[2] == "search" or (argv[1] == "/usr/bin/env" and argv[4] == "search") then
+          if test_hist_empty then return { ok = true, code = 0, stdout = "", stderr = "" } end
+          return { ok = true, code = 0, stdout = "1\t2026-12-09 10:00\t1.1s\tpytest -q\n", stderr = "" }
+        elseif argv[2] == "threads" and argv[3] == "list" then
+          return { ok = true, code = 0, stdout = "", stderr = "" }
+        end
+        return { ok = true, code = 0, stdout = "", stderr = "" }
+      end }),
+      log = function() end,
+      action = function(spec) defined[spec.name] = spec end,
+      call = function(method, params)
+        if method == "com.superlogical.terminal.process" then
+          return { foreground = { cwd = "/tmp/demo" } }
+        elseif method == "com.superlogical.terminal.write" then
+          last_write = params
+          return {}
+        end
+        return {}
+      end,
+      layout = { block = function(spec) return spec end },
+      session = {
+        new_split = function(spec) last_split = spec; return { block_ids = { "blk-new" } } end,
+        new_window = function(spec) last_split = spec; return { block_ids = { "blk-win" } } end,
+      },
+      ui = {
+        pick = function(spec)
+          last_pick_spec = spec
+          local next_val = table.remove(pick_queue, 1)
+          if type(next_val) == "table" then return next_val[1], next_val[2] end
+          return next_val
+        end,
+        input = function(spec)
+          last_input_spec = spec
+          local next_val = table.remove(input_queue, 1)
+          if type(next_val) == "table" then return next_val[1], next_val[2] end
+          return next_val
+        end,
+      },
+    }
+
+    local plugin = require("rex_atuin")
+    -- Custom init.lua defaults (split_ratio = 0.65)
+    local cfg = plugin.setup({ split_ratio = 0.65, history_limit = 5 })
+    assert(defined.atuin_settings ~= nil, "atuin_settings action missing")
+    assert(defined.atuin_settings.title == "Atuin: Settings" and defined.atuin_settings.category == "Atuin")
+
+    local ctx = { session_id = "ses-1", block_id = "blk-1" }
+
+    -- 1. Interactive pick: change target -> new_window
+    pick_queue = { "target", "new_window" }
+    local res = defined.atuin_settings.run(ctx, {})
+    assert(res.key == "target" and res.value == "new_window", "target update failed")
+    assert(cfg.target == "new_window", "live cfg not updated immediately")
+    assert(kv_store["rex-atuin:settings/overrides"]:find("\"target\":\"new_window\"", 1, true), "kv not persisted")
+
+    -- Verify top-level picker listed all 6 settings + reset
+    local seen_ids = {}
+    -- Run once more with cancel to inspect top-level picker items
+    pick_queue = { { nil, "cancelled" } }
+    assert(defined.atuin_settings.run(ctx, {}) == nil, "cancel should return nil")
+    for _, item in ipairs(last_pick_spec.items) do seen_ids[item.id] = item end
+    for _, k in ipairs({ "target", "split_direction", "split_side", "split_ratio", "history_limit", "exclude_subagents", "reset" }) do
+      assert(seen_ids[k] ~= nil, "missing picker item: " .. k)
+    end
+    assert(seen_ids.target.title:find("new_window", 1, true), "picker should show effective target")
+    assert(seen_ids.target.subtitle:find("%[override%]"), "override tag missing")
+    assert(seen_ids.split_ratio.subtitle:find("%[default%]"), "default tag missing")
+
+    -- 2. Interactive pick for split_direction, split_side, split_ratio, exclude_subagents
+    pick_queue = { "split_direction", "vertical" }
+    defined.atuin_settings.run(ctx, {})
+    assert(cfg.split_direction == "vertical")
+
+    pick_queue = { "split_side", "before" }
+    defined.atuin_settings.run(ctx, {})
+    assert(cfg.split_side == "before")
+
+    pick_queue = { "split_ratio", "0.35" }
+    defined.atuin_settings.run(ctx, {})
+    assert(cfg.split_ratio == 0.35)
+
+    pick_queue = { "exclude_subagents", "false" }
+    defined.atuin_settings.run(ctx, {})
+    assert(cfg.exclude_subagents == false)
+
+    -- 3. Interactive input for history_limit
+    pick_queue = { "history_limit" }
+    input_queue = { "15" }
+    res = defined.atuin_settings.run(ctx, {})
+    assert(res.key == "history_limit" and res.value == 15 and cfg.history_limit == 15)
+    assert(last_input_spec.default == "5", "input default should show current history_limit")
+
+    -- 4. Fresh setup() on another machine loads saved overrides on top of init.lua defaults
+    local cfg2 = plugin.setup({ split_ratio = 0.65, history_limit = 5 })
+    assert(cfg2.target == "new_window" and cfg2.split_direction == "vertical" and cfg2.split_side == "before")
+    assert(cfg2.split_ratio == 0.35 and cfg2.history_limit == 15 and cfg2.exclude_subagents == false)
+
+    -- 5. atuin_handoff picker excludes settings/overrides
+    kv_store["rex-atuin:handoff/repo"] = "harness=codex\ncwd=/tmp/demo\n"
+    pick_queue = { { nil, "cancelled" } }
+    defined.atuin_handoff.run(ctx, {})
+    for _, item in ipairs(last_pick_spec.items) do
+      assert(item.id ~= "settings/overrides", "handoff picker must hide settings/overrides")
+    end
+
+    -- 6. Reset via picker clears KV and restores init.lua defaults (split_ratio = 0.65, history_limit = 5)
+    pick_queue = { "reset" }
+    local rres = defined.atuin_settings.run(ctx, {})
+    assert(rres.reset == true and kv_store["rex-atuin:settings/overrides"] == nil, "kv override not deleted")
+    assert(cfg2.target == "split" and cfg2.split_direction == "horizontal" and cfg2.split_side == "after")
+    assert(cfg2.split_ratio == 0.65 and cfg2.history_limit == 5 and cfg2.exclude_subagents == true)
+
+    -- 7. Validation errors
+    local ok1 = pcall(defined.atuin_settings.run, ctx, { key = "bogus", value = "x" })
+    assert(not ok1, "expected unknown setting error")
+    local ok2 = pcall(defined.atuin_settings.run, ctx, { key = "target", value = "bogus" })
+    assert(not ok2, "expected invalid target setting error")
+    local ok3 = pcall(defined.atuin_settings.run, ctx, { key = "history_limit", value = "-3" })
+    assert(not ok3, "expected invalid history_limit error")
+
+    -- 8. Offline KV still updates live cfg and reports kv_error
+    kv_offline = true
+    local off = defined.atuin_settings.run(ctx, { key = "split_direction", value = "vertical" })
+    assert(cfg2.split_direction == "vertical" and off.kv_error ~= nil, "offline should update live cfg and report kv_error")
+    kv_offline = false
+
+    -- 9. Invalid target in split_or_open errors cleanly
+    local ok_target, err_target = pcall(defined.atuin_switch_harness.run, ctx, { harness = "codex", target = "bogus" })
+    assert(not ok_target and tostring(err_target):find("invalid target", 1, true), "expected invalid target error")
+
+    -- 10. atuin_replay paste vs split + empty history
+    pick_queue = { "1", "paste" }
+    local rp = defined.atuin_replay.run(ctx, { failed = true })
+    assert(rp.pasted == "pytest -q" and last_write and last_write.args and last_write.args.data == "pytest -q", "replay paste failed")
+    pick_queue = { "1", "split" }
+    defined.atuin_replay.run(ctx, { failed = true })
+    assert(last_split and last_split.layout.options.exit.on_completion == false, "replay split should keep_open")
+    test_hist_empty = true
+    local rpe = defined.atuin_replay.run(ctx, {})
+    assert(rpe.message and rpe.message:find("no matching Atuin history", 1, true), "empty replay message")
+
+    print("SETTINGS_UNIT_OK")
+  '
 else
   echo "lua/luajit not on PATH; skipped standalone Lua assertion"
 fi

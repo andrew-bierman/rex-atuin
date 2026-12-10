@@ -168,6 +168,12 @@ function M.kv_get(cfg, key, namespace)
   return out:gsub("%s+$", ""), nil
 end
 
+function M.kv_delete(cfg, key, namespace)
+  return exec_capture({
+    cfg.atuin_bin, "kv", "delete", "--namespace", namespace or cfg.kv_namespace, key,
+  })
+end
+
 function M.kv_list(cfg)
   local out, err = exec_capture({
     cfg.atuin_bin, "kv", "list", "--namespace", cfg.kv_namespace,
@@ -337,16 +343,136 @@ function M.build_handoff_payload(cfg, meta)
 end
 
 -- ---------------------------------------------------------------------------
--- agent-run profiles (dotfiles bin/agent-run): chains of {harness, model}
--- entries synced in `atuin kv` namespace "agent-run" (keys: profiles, active).
+-- JSON helpers (prefer rex.json; flat-object fallback for standalone Lua / e2e)
 -- ---------------------------------------------------------------------------
+local function parse_json_string(s, pos)
+  if s:sub(pos, pos) ~= '"' then return nil end
+  local i, out = pos + 1, {}
+  while i <= #s do
+    local ch = s:sub(i, i)
+    if ch == '"' then
+      return table.concat(out), i + 1
+    elseif ch == "\\" then
+      i = i + 1
+      local esc = s:sub(i, i)
+      if esc == "n" then out[#out + 1] = "\n"
+      elseif esc == "r" then out[#out + 1] = "\r"
+      elseif esc == "t" then out[#out + 1] = "\t"
+      elseif esc == '"' or esc == "\\" or esc == "/" then out[#out + 1] = esc
+      else return nil end
+    else
+      out[#out + 1] = ch
+    end
+    i = i + 1
+  end
+  return nil
+end
+
+local function decode_flat_json(text)
+  if type(text) ~= "string" then return nil end
+  local body = text:match("^%s*{(.*)}%s*$")
+  if not body then return nil end
+  local out = {}
+  local i, len = 1, #body
+  while i <= len do
+    local s = body:find("%S", i)
+    if not s then break end
+    local k, after_k = parse_json_string(body, s)
+    if not k then return nil end
+    local colon = body:match("^%s*:%s*()", after_k)
+    if not colon then return nil end
+    local ch = body:sub(colon, colon)
+    local val, after_v
+    if ch == '"' then
+      val, after_v = parse_json_string(body, colon)
+      if val == nil then return nil end
+    elseif body:sub(colon, colon + 3) == "true" then
+      val, after_v = true, colon + 4
+    elseif body:sub(colon, colon + 4) == "false" then
+      val, after_v = false, colon + 5
+    else
+      local num_str, pos = body:match("^(-?%d+%.?%d*)()", colon)
+      if not num_str then return nil end
+      val, after_v = tonumber(num_str), pos
+    end
+    out[k] = val
+    local next_tok = body:find("%S", after_v)
+    if not next_tok then break end
+    if body:sub(next_tok, next_tok) ~= "," then return nil end
+    i = next_tok + 1
+  end
+  return out
+end
+
+local function json_escape(s)
+  return tostring(s):gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
+end
+
+local function json_encode_flat(tbl)
+  if type(rex) == "table" and type(rex.json) == "table" and rex.json.encode ~= nil then
+    local ok, encoded = pcall(rex.json.encode, tbl)
+    if ok and type(encoded) == "string" then return encoded end
+  end
+  local keys = {}
+  for k in pairs(tbl) do keys[#keys + 1] = k end
+  table.sort(keys)
+  local parts = {}
+  for _, k in ipairs(keys) do
+    local v = tbl[k]
+    local enc
+    if type(v) == "string" then
+      enc = '"' .. json_escape(v) .. '"'
+    elseif type(v) == "boolean" then
+      enc = v and "true" or "false"
+    elseif type(v) == "number" then
+      enc = tostring(v)
+    end
+    if enc then
+      parts[#parts + 1] = '"' .. json_escape(k) .. '":' .. enc
+    end
+  end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+
 local function json_decode(text)
   if type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil then
     local ok, v = pcall(rex.json.decode, text)
     if ok and type(v) == "table" then return v end
   end
-  return nil
+  return decode_flat_json(text)
 end
+
+-- ---------------------------------------------------------------------------
+-- Synced settings overrides (`atuin kv`, namespace = cfg.kv_namespace,
+-- key = "settings/overrides" as JSON).
+-- ---------------------------------------------------------------------------
+M.SETTINGS_KEY = "settings/overrides"
+
+function M.settings_load(cfg)
+  local raw, err = M.kv_get(cfg, M.SETTINGS_KEY)
+  if not raw or raw == "" then
+    return nil, err
+  end
+  local decoded = json_decode(raw)
+  if type(decoded) ~= "table" then
+    return nil, "invalid JSON in " .. M.SETTINGS_KEY
+  end
+  return decoded, nil
+end
+
+function M.settings_save(cfg, overrides)
+  local encoded = json_encode_flat(overrides or {})
+  return M.kv_set(cfg, M.SETTINGS_KEY, encoded)
+end
+
+function M.settings_reset(cfg)
+  return M.kv_delete(cfg, M.SETTINGS_KEY)
+end
+
+-- ---------------------------------------------------------------------------
+-- agent-run profiles (dotfiles bin/agent-run): chains of {harness, model}
+-- entries synced in `atuin kv` namespace "agent-run" (keys: profiles, active).
+-- ---------------------------------------------------------------------------
 
 function M.entry_id(entry)
   local model = entry.model

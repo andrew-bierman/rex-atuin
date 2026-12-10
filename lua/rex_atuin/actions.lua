@@ -1,9 +1,17 @@
 local atuin = require("rex_atuin.atuin")
+local config = require("rex_atuin.config")
 
 local M = {}
 
 local TERMINAL = "com.superlogical.terminal"
 local SHELL = "com.superlogical.terminal.shell"
+
+local function sync_settings(cfg)
+  local overrides = atuin.settings_load(cfg)
+  if overrides then
+    config.apply_overrides(cfg, overrides)
+  end
+end
 
 local function pane_cwd(ctx)
   if not ctx or not ctx.session_id or not ctx.block_id then
@@ -96,6 +104,9 @@ end
 
 local function split_or_open(cfg, ctx, target, argv, cwd, opts)
   local mode = target or cfg.target or "split"
+  if mode ~= "split" and mode ~= "same_pane" and mode ~= "new_window" then
+    error("invalid target: " .. tostring(mode) .. " (expected split, same_pane, or new_window)", 0)
+  end
   if mode == "same_pane" then
     if not ctx or not ctx.session_id or not ctx.block_id then
       error("same_pane requires an active session and block", 0)
@@ -105,7 +116,7 @@ local function split_or_open(cfg, ctx, target, argv, cwd, opts)
       local _, err = rex.call(TERMINAL .. ".write", {
         session_id = ctx.session_id,
         block_id = ctx.block_id,
-        data = cmdline .. "\r",
+        args = { data = cmdline .. "\r" },
       })
       if err then error(err, 0) end
     end
@@ -221,6 +232,7 @@ function M.define(cfg)
     keywords = "atuin harness claude codex opencode gemini agy handoff switch",
     args = { harness = "string?", target = "string?", note = "string?", pick = "boolean?" },
     run = function(ctx, args)
+      sync_settings(cfg)
       local key, spec, model, via_profile
       if not args.harness and not args.pick then
         -- No explicit harness: use the active agent-run profile's first non-exhausted entry.
@@ -311,6 +323,7 @@ function M.define(cfg)
     keywords = "atuin handoff sync kv resume cross machine",
     args = { key = "string?", save = "boolean?", target = "string?", note = "string?" },
     run = function(ctx, args)
+      sync_settings(cfg)
       local cwd = pane_cwd(ctx)
       if args.save then
         local hkey, err = save_handoff(cfg, ctx, cwd, args.key, nil, args.note)
@@ -325,7 +338,9 @@ function M.define(cfg)
           { id = "__save_now__", title = "Save current pane handoff now", subtitle = cwd, icon = "plus" },
         }
         for _, k in ipairs(keys) do
-          items[#items + 1] = { id = k, title = k, subtitle = "Resume synced Atuin handoff", icon = "arrow.right.circle" }
+          if k ~= atuin.SETTINGS_KEY then
+            items[#items + 1] = { id = k, title = k, subtitle = "Resume synced Atuin handoff", icon = "arrow.right.circle" }
+          end
         end
         local picked, why = rex.ui.pick{ title = "Atuin Handoffs", placeholder = "Pick handoff or save current", items = items }
         if not picked then
@@ -362,6 +377,7 @@ function M.define(cfg)
     keywords = "atuin history failed replay command cwd",
     args = { failed = "boolean?", target = "string?", limit = "integer?" },
     run = function(ctx, args)
+      sync_settings(cfg)
       local cwd = pane_cwd(ctx)
       local rows = atuin.recent_history(cfg, cwd, { failed_only = args.failed, limit = args.limit or 30 })
       if #rows == 0 then return { message = "no matching Atuin history in " .. cwd } end
@@ -393,7 +409,11 @@ function M.define(cfg)
         error(awhy, 0)
       end
       if action == "paste" then
-        local _, err = rex.call(TERMINAL .. ".write", { session_id = ctx.session_id, block_id = ctx.block_id, data = rec.command })
+        local _, err = rex.call(TERMINAL .. ".write", {
+          session_id = ctx.session_id,
+          block_id = ctx.block_id,
+          args = { data = rec.command },
+        })
         if err then error(err, 0) end
         return { pasted = rec.command }
       end
@@ -409,6 +429,7 @@ function M.define(cfg)
     keywords = "atuin scripts runbooks fleet",
     args = { name = "string?", target = "string?" },
     run = function(ctx, args)
+      sync_settings(cfg)
       local cwd = pane_cwd(ctx)
       local chosen = args.name
       if not chosen then
@@ -440,6 +461,7 @@ function M.define(cfg)
     keywords = "atuin threads resume ai harness",
     args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?" },
     run = function(ctx, args)
+      sync_settings(cfg)
       local cwd = pane_cwd(ctx)
       local chosen = args.id
       if not chosen then
@@ -459,6 +481,141 @@ function M.define(cfg)
       local out = split_or_open(cfg, ctx, args.target, { cfg.atuin_bin, "threads", "resume", chosen }, cwd)
       out.thread_id = chosen
       return out
+    end,
+  }
+
+  rex.action{
+    name = "atuin_settings",
+    title = "Atuin: Settings",
+    category = "Atuin",
+    description = "View and update rex-atuin settings (persisted in synced Atuin KV; takes effect immediately without reload).",
+    keywords = "atuin settings config preferences split target ratio history subagents reset",
+    args = { key = "string?", value = "string?", reset = "boolean?" },
+    run = function(_, args)
+      sync_settings(cfg)
+
+      local function do_reset()
+        config.apply_overrides(cfg, {})
+        local _, rerr = atuin.settings_reset(cfg)
+        if rerr and type(rex) == "table" and rex.log ~= nil then
+          rex.log("warn", "rex-atuin: settings reset kv_delete warning (" .. tostring(rerr) .. ")")
+        end
+        return {
+          reset = true,
+          settings = config.current_settings(cfg),
+          kv_error = rerr,
+          message = "rex-atuin settings reset to defaults",
+        }
+      end
+
+      if args.reset or args.key == "reset" then
+        return do_reset()
+      end
+
+      local chosen_key = args.key
+      if not chosen_key then
+        local items = {}
+        local overrides = cfg._overrides or {}
+        for _, k in ipairs(config.SETTING_KEYS) do
+          local spec = config.SETTING_SPECS[k]
+          local tag = overrides[k] ~= nil and "[override] " or "[default] "
+          items[#items + 1] = {
+            id = k,
+            title = spec.label .. ": " .. tostring(cfg[k]),
+            subtitle = tag .. spec.description,
+            icon = spec.icon,
+          }
+        end
+        items[#items + 1] = {
+          id = "reset",
+          title = "Reset to defaults",
+          subtitle = "Clear synced overrides in Atuin KV and restore init.lua defaults",
+          icon = "arrow.counterclockwise",
+        }
+        local why
+        chosen_key, why = rex.ui.pick{
+          title = "Atuin Settings",
+          placeholder = "Pick a setting to change",
+          items = items,
+        }
+        if not chosen_key then
+          if why == "cancelled" then return end
+          error("pick setting failed: " .. tostring(why), 0)
+        end
+        if chosen_key == "reset" then
+          return do_reset()
+        end
+      end
+
+      local spec = config.SETTING_SPECS[chosen_key]
+      if not spec then
+        error("unknown setting: " .. tostring(chosen_key), 0)
+      end
+
+      local raw_value = args.value
+      if raw_value == nil then
+        if spec.kind == "integer" then
+          local why
+          raw_value, why = rex.ui.input{
+            title = spec.label .. " (current: " .. tostring(cfg[chosen_key]) .. ")",
+            placeholder = spec.description,
+            default = tostring(cfg[chosen_key]),
+            confirm = "Save",
+          }
+          if raw_value == nil then
+            if why == "cancelled" then return end
+            error("input " .. chosen_key .. " failed: " .. tostring(why), 0)
+          end
+        else
+          local items = {}
+          local cur_str = tostring(cfg[chosen_key])
+          for _, c in ipairs(spec.choices) do
+            local active = (c.id == cur_str)
+            items[#items + 1] = {
+              id = c.id,
+              title = (active and "* " or "") .. c.title,
+              subtitle = c.subtitle,
+              icon = spec.icon,
+            }
+          end
+          local why
+          raw_value, why = rex.ui.pick{
+            title = spec.label .. " (current: " .. cur_str .. ")",
+            placeholder = "Choose " .. chosen_key,
+            items = items,
+          }
+          if raw_value == nil then
+            if why == "cancelled" then return end
+            error("pick " .. chosen_key .. " failed: " .. tostring(why), 0)
+          end
+        end
+      end
+
+      local val, verr = config.validate_setting(chosen_key, raw_value)
+      if verr then
+        error(verr, 0)
+      end
+
+      local next_overrides = {}
+      for k, v in pairs(cfg._overrides or {}) do
+        next_overrides[k] = v
+      end
+      next_overrides[chosen_key] = val
+      config.apply_overrides(cfg, next_overrides)
+
+      local _, serr = atuin.settings_save(cfg, cfg._overrides)
+      if serr and type(rex) == "table" and rex.log ~= nil then
+        rex.log("warn", "rex-atuin: settings save skipped (" .. tostring(serr) .. ")")
+      end
+
+      return {
+        key = chosen_key,
+        value = val,
+        overrides = cfg._overrides,
+        settings = config.current_settings(cfg),
+        kv_error = serr,
+        message = chosen_key .. " = " .. tostring(val),
+      }
     end,
   }
 end
