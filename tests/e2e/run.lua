@@ -220,20 +220,26 @@ fake_json_decode = function(text)
 end
 
 reset_ui()
+pick_queue = { "__profile__" }
 local sw1 = defined.atuin_switch_harness.run(ctx, { note = "e2e-note" })
-check("atuin_switch_harness uses active agent-run profile head",
-  sw1.harness == "agy" and sw1.profile == "default" and sw1.model == "claude-sonnet-5-5-medium"
-  and last_split and last_split.layout.options.command[1] == "agy"
-  and last_split.layout.options.command[2] == "--model"
+local expected_shell = os.getenv("SHELL")
+if not expected_shell or expected_shell == "" then expected_shell = "/bin/zsh" end
+check("atuin_switch_harness picker includes __profile__ and launches active agent-run profile head",
+  last_pick_spec and last_pick_spec.items[1] and last_pick_spec.items[1].id == "__profile__"
+  and sw1.harness == "agy" and sw1.profile == "default" and sw1.model == "claude-sonnet-5-5-medium"
+  and last_split and last_split.layout.options.command[1] == expected_shell
+  and last_split.layout.options.command[2] == "-lc"
+  and last_split.layout.options.command[3] == "exec 'agy' '--model' 'claude-sonnet-5-5-medium'"
   and last_split.layout.options.env.REX_ATUIN_HANDOFF_KEY == "handoff/demo-app"
   and last_split.layout.options.env.REX_ATUIN_FROM_BLOCK == "blk-e2e")
 
--- Exhaust agy/* -> skips to codex
+-- Exhaust agy/* -> auto=true skips to codex
 exhausted_tbl["agy/*"] = { ["until"] = (os.time() + 3600) * 1000 }
 write_file("/home/tester/.cache/agent-run/exhausted.json", "E2E_EXHAUSTED")
 reset_ui()
-local sw2 = defined.atuin_switch_harness.run(ctx, {})
-check("atuin_switch_harness skips exhausted harness", sw2.harness == "codex" and #last_split.layout.options.command == 1)
+local sw2 = defined.atuin_switch_harness.run(ctx, { auto = true })
+check("atuin_switch_harness auto=true skips exhausted harness",
+  sw2.harness == "codex" and last_split.layout.options.command[3] == "exec 'codex'")
 exhausted_tbl = {}
 
 -- Explicit override wins
@@ -344,8 +350,9 @@ local th_run = defined.atuin_threads.run(ctx, {})
 check("atuin_threads JSON + multi-line preview collapsed + resume",
   th_run.thread_id == "thr-e2e-1"
   and last_pick_spec.items[1].title == "first line second line third line"
-  and last_split and last_split.layout.options.command[3] == "resume"
-  and last_split.layout.options.command[4] == "thr-e2e-1")
+  and last_split and last_split.layout.options.command[1] == expected_shell
+  and last_split.layout.options.command[2] == "-lc"
+  and last_split.layout.options.command[3]:find("'threads' 'resume' 'thr-e2e-1'", 1, true))
 local has_excl = false
 for _, flag in ipairs(seen_threads_argv or {}) do
   if flag == "--exclude-subagents" then has_excl = true end
