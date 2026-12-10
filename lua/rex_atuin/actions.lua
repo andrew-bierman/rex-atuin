@@ -89,7 +89,15 @@ end
 local function build_block_options(argv, cwd, opts)
   local block_opts = { cwd = cwd }
   if argv and #argv > 0 then
-    block_opts.command = argv
+    if not (opts and opts.raw_argv == true) and argv[2] ~= "-lc" then
+      local shell = os.getenv("SHELL")
+      if not shell or shell == "" then
+        shell = "/bin/zsh"
+      end
+      block_opts.command = { shell, "-lc", "exec " .. atuin.join_argv(argv) }
+    else
+      block_opts.command = argv
+    end
     block_opts.interactive = true
   end
   local clean_env = compact_env(opts and opts.env)
@@ -159,11 +167,19 @@ local function split_or_open(cfg, ctx, target, argv, cwd, opts)
   return { mode = "split", block_id = split.block_ids and split.block_ids[1] or nil }
 end
 
-local function pick_harness(cfg, explicit)
+local function pick_harness(cfg, explicit, profile_opt)
   if explicit and cfg.harnesses[explicit] then
     return explicit, cfg.harnesses[explicit]
   end
   local items = {}
+  if profile_opt and profile_opt.entry and cfg.harnesses[profile_opt.entry.harness] then
+    items[#items + 1] = {
+      id = "__profile__",
+      title = "* Active profile (" .. profile_opt.active .. "): " .. atuin.entry_id(profile_opt.entry),
+      subtitle = "Launch top healthy entry from synced agent-run profile",
+      icon = "bolt.fill",
+    }
+  end
   for _, key in ipairs(cfg.harness_order or {}) do
     local spec = cfg.harnesses[key]
     if spec then
@@ -183,6 +199,10 @@ local function pick_harness(cfg, explicit)
   if not chosen then
     if why == "cancelled" then return nil end
     error("pick harness failed: " .. tostring(why), 0)
+  end
+  if chosen == "__profile__" and profile_opt and profile_opt.entry then
+    local e = profile_opt.entry
+    return e.harness, cfg.harnesses[e.harness], e.model, profile_opt.active
   end
   return chosen, cfg.harnesses[chosen]
 end
@@ -230,20 +250,23 @@ function M.define(cfg)
     category = "Atuin",
     description = "Save recent Atuin history + git context into synced KV and launch another harness in a new pane.",
     keywords = "atuin harness claude codex opencode gemini agy handoff switch",
-    args = { harness = "string?", target = "string?", note = "string?", pick = "boolean?" },
+    args = { harness = "string?", target = "string?", note = "string?", pick = "boolean?", auto = "boolean?" },
     run = function(ctx, args)
       sync_settings(cfg)
       local key, spec, model, via_profile
-      if not args.harness and not args.pick then
-        -- No explicit harness: use the active agent-run profile's first non-exhausted entry.
+      local profile_opt
+      if not args.harness then
         local profiles, active = atuin.agent_run_profiles(cfg)
         local entry = profiles and atuin.agent_run_first_entry(profiles[active])
         if entry and cfg.harnesses[entry.harness] then
-          key, spec, model, via_profile = entry.harness, cfg.harnesses[entry.harness], entry.model, active
+          profile_opt = { active = active, entry = entry }
         end
       end
-      if not key then
-        key, spec = pick_harness(cfg, args.harness)
+      if args.auto == true and not args.harness and not args.pick and profile_opt then
+        local e = profile_opt.entry
+        key, spec, model, via_profile = e.harness, cfg.harnesses[e.harness], e.model, profile_opt.active
+      else
+        key, spec, model, via_profile = pick_harness(cfg, args.harness, profile_opt)
       end
       if not key then return end
       local cwd = pane_cwd(ctx)

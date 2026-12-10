@@ -27,6 +27,12 @@ printf 'demo\n' > "$repo/README.md"
 git -C "$repo" add README.md
 git -C "$repo" -c user.name=e2e -c user.email=e2e@example.invalid commit -qm init
 
+cat > "$HOME/.profile" <<EOF
+export PATH="$HOME/bin:\$PATH"
+EOF
+cp "$HOME/.profile" "$HOME/.zprofile"
+cp "$HOME/.profile" "$HOME/.zshenv"
+
 # Stateful fake atuin binary backed by $kv_dir
 cat > "$HOME/bin/atuin" <<EOF
 #!/usr/bin/env bash
@@ -207,7 +213,7 @@ wait_for_log() {
 }
 
 PASS=0
-TOTAL=12
+TOTAL=13
 pass() {
   PASS=$((PASS + 1))
   printf 'PASS [%d/%d] %s\n' "$PASS" "$TOTAL" "$1"
@@ -231,13 +237,19 @@ ov_json="$("$HOME/bin/atuin" kv get --namespace rex-atuin settings/overrides)"
 jq -e '.split_direction == "vertical" and .split_ratio == 0.65 and .history_limit == 12 and .exclude_subagents == false' <<< "$ov_json" >/dev/null
 pass "atuin_settings interactive pick/input persists overrides to KV"
 
-# 3. atuin_switch_harness uses active agent-run profile, spawns real split pane with cwd + env
-sw1="$(run_action "" "" atuin_switch_harness note="rex-e2e")"
+# 3. atuin_switch_harness interactive picker (__profile__) + auto=true both spawn real split pane with cwd + env
+sw1="$(run_action "__profile__" "" atuin_switch_harness note="rex-e2e")"
 sw1_blk="$(jq -er '.block_id' <<< "$sw1")"
 jq -e '.mode == "split" and .harness == "agy" and .model == "claude-sonnet-5-5-medium" and .profile == "default" and .handoff_key == "handoff/demo-repo"' <<< "$sw1" >/dev/null
 has_block "$sw1_blk"
 wait_for_log "HARNESS:agy|ARGS:--model claude-sonnet-5-5-medium|PWD:$repo|KEY:handoff/demo-repo|FROM:$origin_block"
-pass "atuin_switch_harness spawns real Rex split with profile model, cwd, and handoff env"
+pass "atuin_switch_harness picker __profile__ spawns real Rex split with profile model, cwd, and handoff env"
+
+sw1_auto="$(run_action "" "" atuin_switch_harness auto=true note="rex-e2e-auto")"
+sw1_auto_blk="$(jq -er '.block_id' <<< "$sw1_auto")"
+jq -e '.mode == "split" and .harness == "agy" and .model == "claude-sonnet-5-5-medium" and .profile == "default"' <<< "$sw1_auto" >/dev/null
+has_block "$sw1_auto_blk"
+pass "atuin_switch_harness auto=true spawns real Rex split without picker"
 
 # 4. atuin_switch_harness explicit harness + target=new_window
 sw2="$(run_action "" "" atuin_switch_harness harness=codex target=new_window)"

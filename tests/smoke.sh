@@ -181,12 +181,23 @@ if [ -n "$LUA_BIN" ]; then
     require("rex_atuin.actions").define(cfg)
     local ctx = { session_id = "ses-1", block_id = "blk-1" }
 
+    local expected_shell = os.getenv("SHELL")
+    if not expected_shell or expected_shell == "" then expected_shell = "/bin/zsh" end
+
     local sw = defined_actions.atuin_switch_harness.run(ctx, { harness = "codex", note = "hi" })
     assert(sw.harness == "codex" and sw.handoff_key == "handoff/demo")
     assert(last_kv[4] == "--namespace" and last_kv[6] == "--key" and last_kv[7] == "handoff/demo")
     assert(last_split.layout.options.env.REX_ATUIN_HANDOFF_KEY == "handoff/demo")
     assert(last_split.layout.options.env.REX_ATUIN_FROM_BLOCK == "blk-1")
-    assert(last_split.layout.options.command[1] == "codex")
+    assert(last_split.layout.options.command[1] == expected_shell)
+    assert(last_split.layout.options.command[2] == "-lc")
+    assert(last_split.layout.options.command[3] == "exec '\''codex'\''")
+
+    local sw_win = defined_actions.atuin_switch_harness.run(ctx, { harness = "codex", target = "new_window" })
+    assert(sw_win.mode == "new_window")
+    assert(last_split.layout.options.command[1] == expected_shell)
+    assert(last_split.layout.options.command[2] == "-lc")
+    assert(last_split.layout.options.command[3] == "exec '\''codex'\''")
 
     local saved = defined_actions.atuin_handoff.run(ctx, { save = true, key = "test/smoke", note = "smoke" })
     assert(saved.saved == "test/smoke")
@@ -211,6 +222,7 @@ if [ -n "$LUA_BIN" ]; then
     local exhausted = {}
     local active = "default"
     local function future() return (os.time() + 3600) * 1000 end
+    local pick_next, pick_calls, last_pick = nil, 0, nil
     _G.rex = {
       exec = setmetatable({}, { __call = function(_, argv)
         local out = ""
@@ -231,33 +243,68 @@ if [ -n "$LUA_BIN" ]; then
       call = function() return { foreground = { cwd = "/tmp/demo" } } end,
       layout = { block = function(spec) return spec end },
       session = { new_split = function(spec) last_split = spec; return { block_ids = { "blk-new" } } end },
-      ui = { pick = function(o) return "monitors" end },
+      ui = { pick = function(o)
+        pick_calls = pick_calls + 1
+        last_pick = o
+        return pick_next
+      end },
     }
     local cfg = require("rex_atuin.config").merge({})
     require("rex_atuin.actions").define(cfg)
     local ctx = { session_id = "s", block_id = "b" }
+    local expected_shell = os.getenv("SHELL")
+    if not expected_shell or expected_shell == "" then expected_shell = "/bin/zsh" end
 
-    -- no explicit harness: first entry of active profile, with model flag
+    -- interactive default (no harness, no auto): shows picker with __profile__ first + all harnesses
+    pick_calls, pick_next = 0, "__profile__"
     local r = defined.atuin_switch_harness.run(ctx, {})
-    assert(r.harness == "agy" and r.profile == "default" and r.model == "claude-sonnet-5-5-medium", "profile head")
+    assert(pick_calls == 1, "expected picker on default call")
+    assert(last_pick.items[1].id == "__profile__", "expected __profile__ first item")
+    assert(last_pick.items[1].title == "* Active profile (default): agy/claude-sonnet-5-5-medium", "profile title")
+    assert(#last_pick.items == 1 + #cfg.harness_order, "expected profile + all harnesses")
+    assert(r.harness == "agy" and r.profile == "default" and r.model == "claude-sonnet-5-5-medium", "profile head via pick")
     local cmd = last_split.layout.options.command
-    assert(cmd[1] == "agy" and cmd[2] == "--model" and cmd[3] == "claude-sonnet-5-5-medium", "agy model flag")
+    assert(cmd[1] == expected_shell and cmd[2] == "-lc" and cmd[3] == "exec '\''agy'\'' '\''--model'\'' '\''claude-sonnet-5-5-medium'\''", "wrapped agy model flag")
 
-    -- agy exhausted -> codex (default model adds no flag)
-    exhausted["agy/*"] = { ["until"] = future() }
+    -- interactive picker selecting a specific harness
+    pick_calls, pick_next = 0, "codex"
     r = defined.atuin_switch_harness.run(ctx, {})
-    assert(r.harness == "codex" and #last_split.layout.options.command == 1, "skip exhausted harness")
+    assert(pick_calls == 1, "expected picker")
+    assert(r.harness == "codex" and r.profile == nil and r.model == nil)
+    assert(last_split.layout.options.command[3] == "exec '\''codex'\''")
+
+    -- auto = true skips picker and uses active profile head
+    pick_calls = 0
+    r = defined.atuin_switch_harness.run(ctx, { auto = true })
+    assert(pick_calls == 0, "auto=true should skip picker")
+    assert(r.harness == "agy" and r.profile == "default" and r.model == "claude-sonnet-5-5-medium", "auto profile head")
+
+    -- auto = true + agy exhausted -> codex (default model adds no flag)
+    exhausted["agy/*"] = { ["until"] = future() }
+    pick_calls = 0
+    r = defined.atuin_switch_harness.run(ctx, { auto = true })
+    assert(pick_calls == 0)
+    assert(r.harness == "codex" and last_split.layout.options.command[3] == "exec '\''codex'\''", "skip exhausted harness")
 
     -- expired marks are ignored
     exhausted["agy/*"] = { ["until"] = 1000 }
-    r = defined.atuin_switch_harness.run(ctx, {})
+    r = defined.atuin_switch_harness.run(ctx, { auto = true })
     assert(r.harness == "agy", "expired mark ignored")
 
-    -- explicit harness still wins
+    -- explicit harness bypasses picker
+    pick_calls = 0
     r = defined.atuin_switch_harness.run(ctx, { harness = "opencode" })
+    assert(pick_calls == 0, "explicit harness should bypass picker")
     assert(r.harness == "opencode" and r.profile == nil)
 
+    -- pick = true overrides auto = true
+    pick_calls, pick_next = 0, "claude"
+    r = defined.atuin_switch_harness.run(ctx, { auto = true, pick = true })
+    assert(pick_calls == 1, "pick=true should show picker even with auto=true")
+    assert(r.harness == "claude" and r.profile == nil)
+
     -- profile picker writes active and reports chain
+    pick_next = "monitors"
     local sp = defined.atuin_switch_profile.run(ctx, {})
     assert(sp.profile == "monitors" and #sp.chain == 2 and sp.chain[1] == "agy/claude-sonnet-5-5-low", "switch profile")
     assert(last_set[4] == "--namespace" and last_set[5] == "agent-run" and last_set[7] == "active" and last_set[8] == "monitors", "active written")
@@ -444,6 +491,7 @@ if [ -n "$LUA_BIN" ]; then
     pick_queue = { "1", "split" }
     defined.atuin_replay.run(ctx, { failed = true })
     assert(last_split and last_split.layout.options.exit.on_completion == false, "replay split should keep_open")
+    assert(last_split.layout.options.command[2] == "-lc" and last_split.layout.options.command[3] == "pytest -q", "replay split should not double-wrap -lc")
     test_hist_empty = true
     local rpe = defined.atuin_replay.run(ctx, {})
     assert(rpe.message and rpe.message:find("no matching Atuin history", 1, true), "empty replay message")

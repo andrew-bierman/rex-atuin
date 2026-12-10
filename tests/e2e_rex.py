@@ -62,13 +62,14 @@ def run(root, binary, fixture):
             raise RuntimeError("Rex did not refuse the missing fixture endpoint")
 
     require_unreachable()
+    server_env = dict(env, PATH="/usr/bin:/bin")
     with (root / "rex.log").open("w+") as log:
         server = subprocess.Popen(
             [binary, "--autostart=false", "server", "run", "--listen", endpoint,
              "--config", str(config), "--state-dir", str(root / "server"),
              "--block-dir", str(root / "blocks"), "--restore=false", "--tailscale=false",
              "--no-fs", "--log-level=warn"],
-            env=env, cwd=root, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            env=server_env, cwd=root, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             start_new_session=True,
         )
         try:
@@ -108,7 +109,7 @@ def run(root, binary, fixture):
 if __name__ == "__main__":
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, interrupted)
-    rex = shutil.which("rex")
+    rex = os.environ.get("REX_BIN") or shutil.which("rex")
     if rex is None:
         print("rex not on PATH; skipping isolated Rex E2E")
         raise SystemExit(0)
