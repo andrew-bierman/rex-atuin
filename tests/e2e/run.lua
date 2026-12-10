@@ -350,8 +350,9 @@ local th_run = defined.atuin_threads.run(ctx, {})
 check("atuin_threads JSON + multi-line preview collapsed + resume",
   th_run.thread_id == "thr-e2e-1"
   and last_pick_spec.items[1].title == "first line second line third line"
-  and last_split and last_split.layout.options.command[3] == "resume"
-  and last_split.layout.options.command[4] == "thr-e2e-1")
+  and last_split and last_split.layout.options.command[1] == expected_shell
+  and last_split.layout.options.command[2] == "-lc"
+  and last_split.layout.options.command[3]:find("'threads' 'resume' 'thr-e2e-1'", 1, true))
 local has_excl = false
 for _, flag in ipairs(seen_threads_argv or {}) do
   if flag == "--exclude-subagents" then has_excl = true end
