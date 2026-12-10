@@ -1,40 +1,376 @@
--- E2E: real atuin binary, no rex global (exercises the io.popen path). Demo data only.
-package.path = "/repo/lua/?.lua;" .. package.path
-local cfg = require("rex_atuin.config").merge({})
+-- E2E: real atuin 18.x binary inside an isolated container. Demo data only.
+-- Exercises both the standalone io.popen path and all 7 Rex actions end-to-end
+-- (happy paths + error/edge cases).
+package.path = "/repo/lua/?.lua;/repo/lua/?/init.lua;" .. package.path
+
+local config = require("rex_atuin.config")
 local a = require("rex_atuin.atuin")
+
+local passed = 0
+local function check(name, cond, detail)
+  if not cond then
+    error("FAIL " .. name .. (detail and (": " .. tostring(detail)) or ""), 0)
+  end
+  passed = passed + 1
+  print("ok   " .. name)
+end
 
 -- LuaJIT's os.execute returns the exit code (0 is truthy in Lua), Lua 5.2+ returns true.
 local function sh(cmd)
   local ok = os.execute(cmd .. " >/dev/null 2>&1")
   assert(ok == true or ok == 0, "setup failed: " .. cmd)
 end
-local function check(name, cond, detail)
-  if not cond then error("FAIL " .. name .. (detail and (": " .. tostring(detail)) or ""), 0) end
-  print("ok   " .. name)
+
+local function write_file(path, content)
+  local fh = assert(io.open(path, "w"))
+  assert(fh:write(content))
+  assert(fh:close())
 end
 
--- Seed demo history through atuin's own recorder.
-sh("mkdir -p /home/tester/demo-app && cd /home/tester/demo-app && git init -q")
+-- ===========================================================================
+-- Phase 1: Real atuin binary without rex global (io.popen path)
+-- ===========================================================================
+local cfg = config.merge({})
+local demo_dir = "/home/tester/demo-app"
+local empty_dir = "/home/tester/empty-dir"
+sh("mkdir -p " .. demo_dir .. " " .. empty_dir .. " /home/tester/.cache/agent-run")
+sh("cd " .. demo_dir .. " && git init -q")
+
 for _, c in ipairs({ { "go test ./...", 1 }, { "git status -sb", 0 } }) do
-  local p = io.popen("cd /home/tester/demo-app && atuin history start -- '" .. c[1] .. "'")
-  local id = p:read("*l"); p:close()
-  sh(string.format("cd /home/tester/demo-app && atuin history end --exit %d %s", c[2], id))
+  local p = assert(io.popen("cd " .. demo_dir .. " && atuin history start -- '" .. c[1] .. "'"))
+  local id = p:read("*l")
+  p:close()
+  sh(string.format("cd %s && atuin history end --exit %d %s", demo_dir, c[2], id))
 end
 
-local hist, err = a.recent_history(cfg, "/home/tester/demo-app", {})
+local hist, err = a.recent_history(cfg, demo_dir, {})
 check("recent_history parses real atuin search", hist and #hist >= 2, err)
-local failed = false
-for _, h in ipairs(hist or {}) do if h.exit == 1 and h.command == "go test ./..." then failed = true end end
-check("history keeps exit codes", failed)
+local failed_hist = a.recent_history(cfg, demo_dir, { failed_only = true })
+local has_failed = false
+for _, h in ipairs(failed_hist or {}) do
+  if h.exit == 1 and h.command == "go test ./..." then has_failed = true end
+end
+check("recent_history failed_only keeps exit 1 command", has_failed)
 
-local payload = a.build_handoff_payload(cfg, { harness = "codex", cwd = "/home/tester/demo-app", history = hist })
+local payload = a.build_handoff_payload(cfg, { harness = "codex", cwd = demo_dir, history = hist })
 local _, serr = a.kv_set(cfg, "handoff/demo-app", payload)
 check("kv_set round-trips through real atuin", serr == nil, serr)
 local keys = a.kv_list(cfg)
-check("kv_list sees the key", #keys >= 1 and keys[1]:find("handoff/demo-app", 1, true), keys and keys[1])
+local found_handoff = false
+for _, k in ipairs(keys) do
+  if k == "handoff/demo-app" then found_handoff = true end
+end
+check("kv_list sees saved handoff key", found_handoff)
 local got = a.kv_get(cfg, "handoff/demo-app")
 check("kv_get returns saved payload", got and got:find("harness=codex", 1, true))
 
+local _, ssave_err = a.settings_save(cfg, { target = "new_window", split_ratio = 0.65, history_limit = 12, exclude_subagents = false })
+check("settings_save writes JSON to real atuin kv", ssave_err == nil, ssave_err)
+local loaded_ov, sload_err = a.settings_load(cfg)
+check("settings_load reads JSON from real atuin kv",
+  sload_err == nil and loaded_ov and loaded_ov.target == "new_window" and loaded_ov.split_ratio == 0.65 and loaded_ov.history_limit == 12 and loaded_ov.exclude_subagents == false,
+  sload_err)
+local _, sreset_err = a.settings_reset(cfg)
+check("settings_reset deletes settings/overrides from real atuin kv", sreset_err == nil, sreset_err)
+local after_reset = a.settings_load(cfg)
+check("settings_load returns nil after reset", after_reset == nil)
+
 local scripts, serr2 = a.scripts_list(cfg)
 check("scripts_list runs on empty store", scripts ~= nil and #scripts == 0, serr2)
-print("E2E_OK")
+local threads_empty, terr = a.threads_list(cfg, 10)
+check("threads_list runs on empty store", threads_empty ~= nil and #threads_empty == 0, terr)
+
+-- ===========================================================================
+-- Phase 2: All 7 actions end-to-end with Rex runtime harness + real atuin
+-- ===========================================================================
+local function real_exec(argv)
+  local cmd = a.join_argv(argv) .. " 2>&1; printf '\\n__RC__:%d' $?"
+  local fh, perr = io.popen(cmd, "r")
+  if not fh then return nil, tostring(perr) end
+  local raw = fh:read("*a") or ""
+  fh:close()
+  local body, rc = raw:match("^(.*)\n__RC__:(%d+)$")
+  rc = tonumber(rc) or 1
+  body = body or raw
+  return {
+    ok = rc == 0,
+    code = rc,
+    stdout = rc == 0 and body or "",
+    stderr = rc ~= 0 and body or "",
+  }
+end
+
+local defined = {}
+local pick_queue, input_queue = {}, {}
+local last_pick_spec, last_split, last_window, last_write = nil, nil, nil, nil
+local active_cwd = demo_dir
+local intercept_exec = nil
+local fake_json_decode = nil
+
+local function reset_ui()
+  pick_queue, input_queue = {}, {}
+  last_pick_spec, last_split, last_window, last_write = nil, nil, nil, nil
+end
+
+_G.rex = {
+  exec = setmetatable({}, {
+    __call = function(_, argv)
+      if intercept_exec then
+        local handled, r, xerr = intercept_exec(argv)
+        if handled then return r, xerr end
+      end
+      return real_exec(argv)
+    end,
+  }),
+  json = {
+    decode = function(text)
+      if fake_json_decode then
+        local v = fake_json_decode(text)
+        if v ~= nil then return v end
+      end
+      -- Fall back to flat JSON decoder via nil so atuin.lua handles flat objects cleanly
+      return nil
+    end,
+  },
+  log = function() end,
+  action = function(spec) defined[spec.name] = spec end,
+  call = function(method, params)
+    if method == "com.superlogical.terminal.process" then
+      return { foreground = { cwd = active_cwd } }
+    elseif method == "com.superlogical.terminal.write" then
+      last_write = params
+      return {}
+    end
+    return {}
+  end,
+  layout = { block = function(spec) return spec end },
+  session = {
+    new_split = function(spec) last_split = spec; return { block_ids = { "blk-split" } } end,
+    new_window = function(spec) last_window = spec; return { block_ids = { "blk-win" } } end,
+  },
+  ui = {
+    pick = function(spec)
+      last_pick_spec = spec
+      local v = table.remove(pick_queue, 1)
+      if type(v) == "table" then return v[1], v[2] end
+      return v
+    end,
+    input = function(_)
+      local v = table.remove(input_queue, 1)
+      if type(v) == "table" then return v[1], v[2] end
+      return v
+    end,
+  },
+}
+
+local plugin = require("rex_atuin")
+local live_cfg = plugin.setup({ split_ratio = 0.65, history_limit = 6 })
+local ctx = { session_id = "ses-e2e", block_id = "blk-e2e" }
+
+check("all 7 actions registered",
+  defined.atuin_switch_harness and defined.atuin_switch_profile and defined.atuin_handoff
+  and defined.atuin_replay and defined.atuin_runbooks and defined.atuin_threads
+  and defined.atuin_settings)
+
+-- 1. atuin_settings: save / live update / cross-machine load / reset / offline / invalid
+reset_ui()
+pick_queue = { "split_direction", "vertical" }
+local s1 = defined.atuin_settings.run(ctx, {})
+check("atuin_settings pick updates live cfg and real KV", s1.value == "vertical" and live_cfg.split_direction == "vertical")
+
+pick_queue = { "history_limit" }
+input_queue = { "14" }
+local s2 = defined.atuin_settings.run(ctx, {})
+check("atuin_settings input updates history_limit", s2.value == 14 and live_cfg.history_limit == 14)
+
+local reloaded_cfg = plugin.setup({ split_ratio = 0.65, history_limit = 6 })
+check("fresh setup() loads synced overrides from real atuin kv",
+  reloaded_cfg.split_direction == "vertical" and reloaded_cfg.history_limit == 14 and reloaded_cfg.split_ratio == 0.65)
+
+pick_queue = { "reset" }
+local s3 = defined.atuin_settings.run(ctx, {})
+check("atuin_settings reset restores init.lua defaults",
+  s3.reset == true and reloaded_cfg.split_direction == "horizontal" and reloaded_cfg.history_limit == 6 and reloaded_cfg.split_ratio == 0.65)
+
+-- Offline atuin kv during settings save
+intercept_exec = function(argv)
+  if argv[2] == "kv" then return true, { ok = false, code = 1, stdout = "", stderr = "offline" } end
+  return false
+end
+local off_res = defined.atuin_settings.run(ctx, { key = "split_side", value = "before" })
+check("atuin_settings handles offline atuin kv gracefully", reloaded_cfg.split_side == "before" and off_res.kv_error ~= nil)
+intercept_exec = nil
+defined.atuin_settings.run(ctx, { reset = true })
+
+-- 2. atuin_switch_harness & atuin_switch_profile with real agent-run KV + exhausted skip + override + invalid target
+local profiles_tbl = {
+  default = { chain = { { harness = "agy", model = "claude-sonnet-5-5-medium" }, { harness = "codex", model = "default" } } },
+  fast = { chain = { { harness = "gemini", model = "gemini-2.5-flash" }, { harness = "codex", model = "default" } } },
+}
+local exhausted_tbl = {}
+local _, p_err = a.kv_set(reloaded_cfg, "profiles", "E2E_PROFILES", "agent-run")
+check("seed agent-run profiles in real atuin kv", p_err == nil, p_err)
+local _, a_err = a.kv_set(reloaded_cfg, "active", "default", "agent-run")
+check("seed agent-run active in real atuin kv", a_err == nil, a_err)
+
+fake_json_decode = function(text)
+  if text == "E2E_PROFILES" then return profiles_tbl end
+  if text == "E2E_EXHAUSTED" then return exhausted_tbl end
+  return nil
+end
+
+reset_ui()
+local sw1 = defined.atuin_switch_harness.run(ctx, { note = "e2e-note" })
+check("atuin_switch_harness uses active agent-run profile head",
+  sw1.harness == "agy" and sw1.profile == "default" and sw1.model == "claude-sonnet-5-5-medium"
+  and last_split and last_split.layout.options.command[1] == "agy"
+  and last_split.layout.options.command[2] == "--model"
+  and last_split.layout.options.env.REX_ATUIN_HANDOFF_KEY == "handoff/demo-app"
+  and last_split.layout.options.env.REX_ATUIN_FROM_BLOCK == "blk-e2e")
+
+-- Exhaust agy/* -> skips to codex
+exhausted_tbl["agy/*"] = { ["until"] = (os.time() + 3600) * 1000 }
+write_file("/home/tester/.cache/agent-run/exhausted.json", "E2E_EXHAUSTED")
+reset_ui()
+local sw2 = defined.atuin_switch_harness.run(ctx, {})
+check("atuin_switch_harness skips exhausted harness", sw2.harness == "codex" and #last_split.layout.options.command == 1)
+exhausted_tbl = {}
+
+-- Explicit override wins
+reset_ui()
+local sw3 = defined.atuin_switch_harness.run(ctx, { harness = "opencode", target = "new_window" })
+check("atuin_switch_harness explicit harness + new_window target",
+  sw3.harness == "opencode" and sw3.mode == "new_window" and last_window ~= nil)
+
+-- Invalid target errors cleanly
+local ok_bad_target, err_bad_target = pcall(defined.atuin_switch_harness.run, ctx, { harness = "codex", target = "bogus" })
+check("invalid target fails fast with clear error", not ok_bad_target and tostring(err_bad_target):find("invalid target", 1, true))
+
+-- atuin_switch_profile interactive pick + unknown
+reset_ui()
+pick_queue = { "fast" }
+local sp1 = defined.atuin_switch_profile.run(ctx, {})
+check("atuin_switch_profile writes active to real atuin kv",
+  sp1.profile == "fast" and a.kv_get(reloaded_cfg, "active", "agent-run") == "fast")
+local sp_bad = defined.atuin_switch_profile.run(ctx, { profile = "missing" })
+check("atuin_switch_profile reports unknown profile", sp_bad.message and sp_bad.message:find("unknown agent-run profile", 1, true))
+fake_json_decode = nil
+
+-- 3. atuin_handoff save + picker filter + resume
+reset_ui()
+defined.atuin_settings.run(ctx, { key = "split_ratio", value = "0.35" })
+local ho_save = defined.atuin_handoff.run(ctx, { save = true, key = "handoff/e2e-roundtrip", note = "roundtrip" })
+check("atuin_handoff save writes to real atuin kv", ho_save.saved == "handoff/e2e-roundtrip")
+pick_queue = { "handoff/e2e-roundtrip" }
+local ho_res = defined.atuin_handoff.run(ctx, {})
+check("atuin_handoff picker excludes settings/overrides", (function()
+  for _, it in ipairs(last_pick_spec.items) do
+    if it.id == "settings/overrides" then return false end
+  end
+  return true
+end)())
+check("atuin_handoff resume opens split with synced ratio and env",
+  ho_res.resumed == "handoff/e2e-roundtrip" and last_split and last_split.ratio == 0.35
+  and last_split.layout.options.env.REX_ATUIN_HANDOFF_KEY == "handoff/e2e-roundtrip")
+defined.atuin_settings.run(ctx, { reset = true })
+
+-- 4. atuin_replay failed-only + paste vs split + empty dir
+reset_ui()
+pick_queue = { "1", "paste" }
+local rp_paste = defined.atuin_replay.run(ctx, { failed = true })
+check("atuin_replay failed-only paste", rp_paste.pasted == "go test ./..." and last_write and last_write.args and last_write.args.data == "go test ./...")
+reset_ui()
+pick_queue = { "1", "split" }
+defined.atuin_replay.run(ctx, { failed = true })
+check("atuin_replay failed-only split keeps pane open",
+  last_split and last_split.layout.options.exit and last_split.layout.options.exit.on_completion == false)
+active_cwd = empty_dir
+local rp_empty = defined.atuin_replay.run(ctx, {})
+check("atuin_replay empty directory returns friendly message",
+  rp_empty.message and rp_empty.message:find("no matching Atuin history", 1, true))
+active_cwd = demo_dir
+
+-- 5. atuin_runbooks empty + bullet/description format
+reset_ui()
+local rb_empty = defined.atuin_runbooks.run(ctx, {})
+check("atuin_runbooks empty store returns friendly message",
+  rb_empty.message and rb_empty.message:find("no Atuin scripts found", 1, true))
+
+intercept_exec = function(argv)
+  if argv[2] == "scripts" and argv[3] == "list" then
+    return true, {
+      ok = true,
+      code = 0,
+      stdout = "Available scripts:\n- deploy-fleet [tags: ops,prod]\n  Description: Deploy fleet services\n",
+      stderr = "",
+    }
+  end
+  return false
+end
+reset_ui()
+pick_queue = { "deploy-fleet" }
+local rb_run = defined.atuin_runbooks.run(ctx, {})
+check("atuin_runbooks parses bullet/description format and keeps pane open",
+  rb_run.script == "deploy-fleet"
+  and last_pick_spec.items[1].subtitle:find("Deploy fleet services", 1, true)
+  and last_split and last_split.layout.options.exit.on_completion == false)
+intercept_exec = nil
+
+-- 6. atuin_threads empty + JSON + multi-line preview + exclude_subagents
+reset_ui()
+local th_empty = defined.atuin_threads.run(ctx, {})
+check("atuin_threads empty store returns friendly message",
+  th_empty.message and th_empty.message:find("no captured Atuin threads", 1, true))
+
+local seen_threads_argv = nil
+intercept_exec = function(argv)
+  if argv[2] == "threads" and argv[3] == "list" then
+    seen_threads_argv = argv
+    return true, { ok = true, code = 0, stdout = "E2E_THREADS", stderr = "" }
+  end
+  return false
+end
+fake_json_decode = function(text)
+  if text == "E2E_THREADS" then
+    return {
+      { atuin_id = "thr-e2e-1", harness = "codex", message_count = 7, cwd = demo_dir, preview = "first line\nsecond line\nthird line" },
+    }
+  end
+  return nil
+end
+reset_ui()
+pick_queue = { "thr-e2e-1" }
+local th_run = defined.atuin_threads.run(ctx, {})
+check("atuin_threads JSON + multi-line preview collapsed + resume",
+  th_run.thread_id == "thr-e2e-1"
+  and last_pick_spec.items[1].title == "first line second line third line"
+  and last_split and last_split.layout.options.command[3] == "resume"
+  and last_split.layout.options.command[4] == "thr-e2e-1")
+local has_excl = false
+for _, flag in ipairs(seen_threads_argv or {}) do
+  if flag == "--exclude-subagents" then has_excl = true end
+end
+check("atuin_threads passes --exclude-subagents when enabled", has_excl)
+intercept_exec = nil
+fake_json_decode = nil
+
+-- 7. Minimal PATH binary resolution (resolve_bin fallback)
+local resolved_called = nil
+intercept_exec = function(argv)
+  if argv[1] == "atuin-minpath" then
+    return true, nil, "exec: \"atuin-minpath\": executable file not found in $PATH"
+  elseif argv[1] == "/bin/test" and argv[2] == "-x" and argv[3] == "/home/tester/.atuin/bin/atuin-minpath" then
+    return true, { ok = true, code = 0, stdout = "", stderr = "" }
+  elseif argv[1] == "/home/tester/.atuin/bin/atuin-minpath" then
+    resolved_called = argv[1]
+    return true, { ok = true, code = 0, stdout = "No scripts found\n", stderr = "" }
+  end
+  return false
+end
+local min_cfg = config.merge({ atuin_bin = "atuin-minpath" })
+local min_scripts = a.scripts_list(min_cfg)
+check("minimal PATH resolves binary via ~/.atuin/bin fallback",
+  resolved_called == "/home/tester/.atuin/bin/atuin-minpath" and #min_scripts == 0)
+intercept_exec = nil
+
+print(string.format("E2E_OK (%d/%d checks passed)", passed, passed))
