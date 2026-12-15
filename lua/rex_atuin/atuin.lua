@@ -338,6 +338,12 @@ function M.build_handoff_payload(cfg, meta)
     "block=" .. tostring(meta.block_id or ""),
     "saved_at=" .. os.date("!%Y-%m-%dT%H:%M:%SZ"),
   }
+  local home = os.getenv("HOME")
+  if home and home ~= "" and meta.cwd and
+      (meta.cwd == home or meta.cwd:sub(1, #home + 1) == home .. "/") then
+    lines[#lines + 1] = "home_relative=1"
+    lines[#lines + 1] = "relative_cwd=" .. meta.cwd:sub(#home + 2)
+  end
   if meta.note and meta.note ~= "" then
     lines[#lines + 1] = "note=" .. tostring(meta.note)
   end

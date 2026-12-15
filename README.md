@@ -103,6 +103,7 @@ rex do atuin_handoff key=handoff/my-repo target=new_window
 rex do atuin_replay failed=true limit=20
 rex do atuin_runbooks name=deploy-staging
 rex do atuin_threads limit=15
+rex do atuin_threads id=THREAD_ID harness=codex
 rex do atuin_settings key=split_direction value=vertical
 rex do atuin_settings reset=true
 ```
@@ -139,3 +140,13 @@ Other Rex plugins:
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE). Forks are welcome; derivative works must remain open source under the same license.
+
+## Continue a conversation on a different machine
+
+Run `atuin sync` on the source after capture and again on the destination. Both clients need the same account and encryption key, with thread capture enabled. Use `atuin_handoff` to save a note and working directory. Resume that key on the other box. The plugin maps paths below your home to the equivalent checkout below the receiving home. It does not copy files.
+
+To import a captured Antigravity conversation into a new Codex session, run `rex do atuin_threads id=THREAD_ID harness=codex` from the resumed checkout. This uses Atuin 18.26's `threads resume --in codex`. Omitting the harness keeps the native thread. A KV handoff alone carries recent shell commands and metadata, not a conversation.
+
+Run `scripts/e2e` with Rex 1.0.1, Atuin and atuin-server 18.26.0, Python 3.9+, Bash, Git and jq. The encrypted transfer uses a loopback server, two account homes and two private Rex servers. The test checks the converted Codex transcript and intercepts the final CLI invocation before any model runs.
+
+For an opt-in production sync drill run `python3 -I tests/two-box.py SSH_HOST` with a trusted SSH peer and both Atuin daemons running. It streams the checkout's Lua files and test worker to the peer. It creates a synthetic Antigravity thread and history marker in the synced account, deletes its temporary KV key on success, and never prints account data. The thread and marker remain searchable.
