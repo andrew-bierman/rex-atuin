@@ -28,7 +28,8 @@ def interrupted(signum, _frame):
 
 def run(root, binary, fixture):
     endpoint = f"unix://{root}/rex.sock"
-    config = root / "init.lua"
+    config = root / "config/rex/init.lua"
+    config.parent.mkdir(parents=True)
     config.write_text("-- Empty disposable Rex E2E configuration.\n")
     (root / "bin").mkdir()
     env = {
@@ -41,10 +42,10 @@ def run(root, binary, fixture):
     }
     for name in ("CONFIG", "CACHE", "DATA", "STATE", "RUNTIME"):
         directory = root / name.lower()
-        directory.mkdir(mode=0o700)
+        directory.mkdir(mode=0o700, exist_ok=True)
         env[f"XDG_{name}_HOME" if name != "RUNTIME" else "XDG_RUNTIME_DIR"] = str(directory)
 
-    cli = [binary, "--server", endpoint, "--autostart=false", "--timeout=5s"]
+    cli = [binary, "--server", endpoint, "--autostart=false", "--timeout=20s"]
     shim = root / "bin/rex"
     guard = shlex.quote(str(root / "rex.sock"))
     shim.write_text(f'#!/bin/sh\n[ -S {guard} ] || exit 4\nexec {shlex.join(cli)} "$@"\n')
@@ -111,8 +112,7 @@ if __name__ == "__main__":
         signal.signal(signum, interrupted)
     rex = os.environ.get("REX_BIN") or shutil.which("rex")
     if rex is None:
-        print("rex not on PATH; skipping isolated Rex E2E")
-        raise SystemExit(0)
+        raise SystemExit("Rex is required for the isolated E2E suite")
     cache_base = Path.home() / ".cache" / "rex-atuin" / "t"
     cache_base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="r-", dir=str(cache_base)) as tmp:

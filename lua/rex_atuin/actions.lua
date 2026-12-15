@@ -380,8 +380,23 @@ function M.define(cfg)
 
       local payload, gerr = atuin.kv_get(cfg, chosen)
       if not payload then error(gerr or ("handoff not found: " .. chosen), 0) end
-      local target_cwd = payload:match("cwd=([^\n]+)") or cwd
-      local harness = payload:match("harness=([^\n]+)")
+      -- Only parse the header. Notes and history can contain field names.
+      local header = payload:match("^(.-)\nnote=") or payload
+      header = header:match("^(.-)\n## ") or header
+      local target_cwd = header:match("\ncwd=([^\n]+)") or cwd
+      local relative = header:match("\nhome_relative=1\nrelative_cwd=([^\n]*)")
+      local home = os.getenv("HOME")
+      if relative and home and home ~= "" then
+        local local_dir = relative == "" and home or home .. "/" .. relative
+        if local_dir ~= target_cwd then
+          local exists = rex.exec({ "/bin/test", "-d", local_dir }, { timeout = 2 })
+          if not exists or not exists.ok then
+            error("handoff directory unavailable on this machine: " .. local_dir, 0)
+          end
+          target_cwd = local_dir
+        end
+      end
+      local harness = header:match("^harness=([^\n]+)") or header:match("\nharness=([^\n]+)")
       local spec = harness and cfg.harnesses[harness] or nil
       local argv = spec and spec.cmd or nil
       local out = split_or_open(cfg, ctx, args.target, argv, target_cwd ~= "" and target_cwd or cwd, {
@@ -482,7 +497,7 @@ function M.define(cfg)
     category = "Atuin",
     description = "Pick a captured coding-agent thread from `atuin threads` and resume it in a new split pane.",
     keywords = "atuin threads resume ai harness",
-    args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?" },
+    args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?", harness = "string?" },
     run = function(ctx, args)
       sync_settings(cfg)
       local cwd = pane_cwd(ctx)
@@ -501,7 +516,15 @@ function M.define(cfg)
           error(why, 0)
         end
       end
-      local out = split_or_open(cfg, ctx, args.target, { cfg.atuin_bin, "threads", "resume", chosen }, cwd)
+      local argv = { cfg.atuin_bin, "threads", "resume" }
+      if args.harness then
+        if not args.harness:match("^[a-z][a-z0-9-]*$") then error("invalid destination harness", 0) end
+        argv[#argv + 1] = "--in"
+        argv[#argv + 1] = args.harness
+      end
+      if chosen:sub(1, 1) == "-" then error("invalid thread id", 0) end
+      argv[#argv + 1] = chosen
+      local out = split_or_open(cfg, ctx, args.target, argv, cwd)
       out.thread_id = chosen
       return out
     end,

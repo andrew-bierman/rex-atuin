@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export TMPDIR="${TMPDIR:-$HOME/.cache/rex-e2e}"
+mkdir -p "$TMPDIR"
+rex version
+bash tests/e2e_rex.sh
+python3 -I tests/sync-ci.py

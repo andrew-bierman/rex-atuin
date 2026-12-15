@@ -23,6 +23,14 @@ local function resolve_bin(bin)
     return resolved_bins[bin]
   end
   local home = os.getenv("HOME") or ""
+  -- Honor the service PATH first. A failed direct exec can leave a Rex
+  -- configuration diagnostic even when the fallback succeeds.
+  local probe = rex.exec({ "/bin/sh", "-c", 'command -v "$1"', "sh", bin }, { timeout = 2 })
+  local path = probe and probe.ok and (probe.stdout or ""):match("^(/[^\n]+)\n?$")
+  if path then
+    resolved_bins[bin] = path
+    return path
+  end
   local candidates = {
     home ~= "" and (home .. "/.atuin/bin/" .. bin) or nil,
     "/opt/homebrew/bin/" .. bin,
@@ -46,6 +54,7 @@ local function exec_capture(argv)
   -- Inside Rex, prefer rex.exec (no shell, structured stdout/stderr/code, bounded timeout).
   -- Note: rex.exec is a callable table in Rex, so check ~= nil rather than type == "function".
   if type(rex) == "table" and rex.exec ~= nil then
+    if argv[1] == "atuin" then resolve_bin(argv[1]) end
     local run_argv = argv
     if resolved_bins[argv[1]] then
       run_argv = { resolved_bins[argv[1]] }
@@ -329,6 +338,12 @@ function M.build_handoff_payload(cfg, meta)
     "block=" .. tostring(meta.block_id or ""),
     "saved_at=" .. os.date("!%Y-%m-%dT%H:%M:%SZ"),
   }
+  local home = os.getenv("HOME")
+  if home and home ~= "" and meta.cwd and
+      (meta.cwd == home or meta.cwd:sub(1, #home + 1) == home .. "/") then
+    lines[#lines + 1] = "home_relative=1"
+    lines[#lines + 1] = "relative_cwd=" .. meta.cwd:sub(#home + 2)
+  end
   if meta.note and meta.note ~= "" then
     lines[#lines + 1] = "note=" .. tostring(meta.note)
   end
