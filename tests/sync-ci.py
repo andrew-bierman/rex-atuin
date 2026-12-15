@@ -59,7 +59,9 @@ def test(root):
             os.environ.clear()
             runtime = home / "run"
             runtime.mkdir(mode=0o700)
-            os.environ.update(env, REX_SYNC_ISOLATED="1", HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
+            os.environ.update(env, HOME=str(home), XDG_RUNTIME_DIR=str(runtime),
+                              ATUIN_CONFIG_DIR=str(conf), ATUIN_SYNC_ADDRESS=endpoint,
+                              ATUIN_DATA_DIR=str(home / ".local/share/atuin"))
             def auth(*args, **extra):
                 result = subprocess.run(["atuin", *args], env=dict(os.environ, **extra),
                     capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
@@ -80,7 +82,7 @@ def test(root):
                     time.sleep(.1)
                 else:
                     raise SystemExit("Daemon was not ready")
-                sid = worker(files, token, sid)
+                sid = worker(files, token, sid, isolated=True)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 
-def worker(files, token, source_session=None):
+def worker(files, token, source_session=None, isolated=False):
     import shlex
     receive = source_session is not None
     import json
@@ -40,6 +40,12 @@ def worker(files, token, source_session=None):
         env["USER"] = os.environ.get("USER", home.name)
         if "XDG_RUNTIME_DIR" in os.environ:
             env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
+        if isolated:
+            # Rex panes may have a different XDG config tree. Every process
+            # using the fixture account must use the same loopback service.
+            for name in ("ATUIN_CONFIG_DIR", "ATUIN_DATA_DIR", "ATUIN_SYNC_ADDRESS"):
+                env[name] = os.environ[name]
+            assert env["ATUIN_SYNC_ADDRESS"].startswith("http://127.0.0.1:")
         env["TOKIO_WORKER_THREADS"] = "2"
         # Atuin writes the real converted transcript. Stop at the Codex CLI
         # boundary, before an interactive model or a real account can be used.
@@ -106,9 +112,12 @@ exec sleep 900
                     data.write_text("".join(json.dumps({"v": 1, "id": str(i), "role": role,
                         "content": [{"type": "text", "text": messages[i]}]}) + "\n"
                         for i, role in enumerate(("user", "assistant"))))
+                    overrides = [k + "=" + env[k] for k in (
+                        "ATUIN_SYNC_ADDRESS", "ATUIN_CONFIG_DIR", "ATUIN_DATA_DIR", "XDG_RUNTIME_DIR"
+                    ) if k in env]
                     origin = json.loads(run(*cli, "session", "new", token, "-c", str(project if not receive else base),
                                             "--shell=none", "--json", "--", *(
-                                            ["sleep", "900"] if receive else ["/usr/bin/env", "MARKER=" + marker,
+                                            ["sleep", "900"] if receive else ["/usr/bin/env", *overrides, "MARKER=" + marker,
                                              "ATUIN=" + atuin, "MESSAGES=" + str(data), "THREAD=" + thread, "READY=" + str(base / "ready"),
                                              str(seed)])))
                     sid = origin["session_id"]
@@ -117,7 +126,7 @@ exec sleep 900
                     if not receive:
                         for _ in range(600):
                             if (base / "ready.failed").exists():
-                                if os.environ.get("REX_SYNC_ISOLATED") == "1":
+                                if isolated:
                                     print((base / "ready.error").read_text()[:500], flush=True)
                                 raise SystemExit("Source failed at " + (base / "ready.step").read_text())
                             if (base / "ready").exists():
