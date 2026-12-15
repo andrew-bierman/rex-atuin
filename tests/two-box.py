@@ -49,15 +49,20 @@ def worker(files, token, source_session=None, isolated=False):
         env["TOKIO_WORKER_THREADS"] = "2"
         # Atuin writes the real converted transcript. Stop at the Codex CLI
         # boundary, before an interactive model or a real account can be used.
+        Path(env["CODEX_HOME"]).mkdir()
         tools = base / "bin"
         tools.mkdir()
         codex = tools / "codex"
         codex.write_text('#!/bin/sh\n[ "$1" = resume ] || exit 3\nprintf "%s" "$2" > "$CODEX_HOME/received"\nexec sleep 60\n')
         codex.chmod(0o700)
         bridge = tools / "atuin"
+        client = shlex.quote(atuin)
         bridge.write_text("#!/bin/sh\nexport CODEX_HOME=" + shlex.quote(env["CODEX_HOME"]) +
-                          "\nexport PATH=" + shlex.quote(str(tools)) + ":/usr/bin:/bin\nexec " +
-                          shlex.quote(atuin) + ' "$@"\n')
+                          "\nexport PATH=" + shlex.quote(str(tools)) + ":/usr/bin:/bin\n" +
+                          'if [ "$1 $2" = "threads resume" ]; then\n' +
+                          '  ' + client + ' "$@"\n  rc=$?\n' +
+                          '  echo "$rc" > "$CODEX_HOME/resume-exit"\n  exit "$rc"\nfi\n' +
+                          'exec ' + client + ' "$@"\n')
         bridge.chmod(0o700)
         for name, content in files.items():
             path = base / name
@@ -176,12 +181,20 @@ exec sleep 900
                         assert result["thread_id"] == thread
                         codex_home = Path(env["CODEX_HOME"])
                         receipt = codex_home / "received"
-                        for _ in range(300):
+                        # Real accounts may need to decrypt a large thread store.
+                        # Keep the small CI fixture strict. Never log pane contents.
+                        started = time.monotonic()
+                        exited = codex_home / "resume-exit"
+                        while time.monotonic() - started < (30 if isolated else 300):
                             if receipt.exists() and receipt.stat().st_size:
                                 break
+                            if exited.exists() and exited.stat().st_size:
+                                code = int(exited.read_text())
+                                raise SystemExit(f"Atuin resume exited {code} before Codex handoff")
                             time.sleep(.1)
                         else:
-                            raise SystemExit("No Codex resume receipt")
+                            raise SystemExit("Timed out waiting for Codex resume receipt")
+                        print(f"Codex receipt after {time.monotonic() - started:.1f}s", flush=True)
                         transcripts = list(codex_home.glob("sessions/**/*" + receipt.read_text() + ".jsonl"))
                         assert len(transcripts) == 1
                         text = transcripts[0].read_text()
