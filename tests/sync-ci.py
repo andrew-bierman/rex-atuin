@@ -57,7 +57,9 @@ def test(root):
             (conf / "config.toml").write_text(f'sync_address = "{endpoint}"\nauto_sync = false\n'
                 'local_timeout = 60\n[threads]\nenabled = true\n[daemon]\nenabled = true\n')
             os.environ.clear()
-            os.environ.update(env, HOME=str(home))
+            runtime = home / "run"
+            runtime.mkdir(mode=0o700)
+            os.environ.update(env, HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
             def auth(*args, **extra):
                 result = subprocess.run(["atuin", *args], env=dict(os.environ, **extra),
                     capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
@@ -73,9 +75,11 @@ def test(root):
                 for _ in range(100):
                     if daemon.poll() is not None:
                         raise SystemExit("Atuin daemon startup failed")
-                    if subprocess.run(["atuin", "daemon", "status"], capture_output=True).returncode == 0:
+                    if b"Daemon running" in subprocess.run(["atuin", "daemon", "status"], capture_output=True).stdout:
                         break
                     time.sleep(.1)
+                else:
+                    raise SystemExit("Daemon was not ready")
                 sid = worker(files, token, sid)
 
 

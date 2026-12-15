@@ -88,8 +88,11 @@ def worker(files, token, source_session=None):
                     seed = base / "seed"
                     seed.write_text("""#!/bin/sh
 set -eu
+echo start > "$READY.step"
 id=$(atuin history start -- "$MARKER")
+echo end > "$READY.step"
 atuin history end --exit 0 "$id"
+echo thread > "$READY.step"
 atuin threads push --harness antigravity --session "$THREAD" < "$MESSAGES"
 touch "$READY"
 exec sleep 900
@@ -113,7 +116,8 @@ exec sleep 900
                                 break
                             time.sleep(.1)
                         else:
-                            raise SystemExit("Source pane failed to seed Atuin history and Antigravity thread")
+                            step = base / "ready.step"
+                            raise SystemExit("Source pane failed at " + (step.read_text() if step.exists() else "launch"))
                         assert json.loads(run(*action, "save=true", "note=" + note))["saved"] == key
                     print("Syncing", "destination" if receive else "source", flush=True)
                     run(atuin, "sync")
