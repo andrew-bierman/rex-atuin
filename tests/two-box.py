@@ -55,7 +55,9 @@ def worker(files, token, source_session=None, isolated=False):
         codex = tools / "codex"
         codex.write_text('#!/bin/sh\n[ "$1" = resume ] || exit 3\nprintf "%s" "$2" > "$CODEX_HOME/received"\nexec sleep 60\n')
         codex.chmod(0o700)
-        bridge = tools / "atuin"
+        # Atuin discovers persistent launchd executables by scanning PATH.
+        # Keep the disposable wrapper outside that search path.
+        bridge = base / "atuin-test-bridge"
         client = shlex.quote(atuin)
         bridge.write_text("#!/bin/sh\nexport CODEX_HOME=" + shlex.quote(env["CODEX_HOME"]) +
                           "\nexport PATH=" + shlex.quote(str(tools)) + ":/usr/bin:/bin\n" +
