@@ -40,6 +40,18 @@ jobs:
           mkdir rex-bin
           tar -xzf rex.tar.gz -C rex-bin rex
           echo "$RUNNER_TEMP/rex-bin" >> "$GITHUB_PATH"
+      - name: Install verified Atuin client and sync server
+        run: |
+          cd "$RUNNER_TEMP"
+          for name in atuin atuin-server; do
+            archive="$name-x86_64-unknown-linux-gnu"
+            curl -fsSL --retry 3 --max-time 120 "https://github.com/atuinsh/atuin/releases/download/v18.26.0/$archive.tar.gz" -o "$name.tar.gz"
+          done
+          echo '46c3881c3ed7e1d9e4172c0b291a51a15b8286747550602ad76195d4223a1508  atuin.tar.gz' | sha256sum -c -
+          echo '8a1748d68f221f112e3a04fd8464e9af3233580ef677e9f630205cba6eac734c  atuin-server.tar.gz' | sha256sum -c -
+          for name in atuin atuin-server; do
+            tar -xzf "$name.tar.gz" -C rex-bin --strip-components=1 "$name-x86_64-unknown-linux-gnu/$name"
+          done
       - name: Exercise isolated Rex commands
         timeout-minutes: 8
         run: scripts/e2e
