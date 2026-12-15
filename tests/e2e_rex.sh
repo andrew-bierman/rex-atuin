@@ -167,7 +167,14 @@ chmod 700 "$HOME/bin/e2e-replay-cmd"
   '{"default":{"chain":[{"harness":"agy","model":"claude-sonnet-5-5-medium"},{"harness":"codex","model":"default"}]},"fast":{"chain":[{"harness":"gemini","model":"gemini-2.5-flash"},{"harness":"codex","model":"default"}]}}'
 "$HOME/bin/atuin" kv set --namespace agent-run --key active default
 
-export REX_ATUIN_PLUGIN_ROOT="$ROOT"
+# Install the candidate with the documented layout. Exercise the generated
+# setup under a service PATH where only the fallback can find Atuin.
+mkdir -p "$HOME/.local/bin"
+ln -s "$HOME/bin/atuin" "$HOME/.local/bin/atuin"
+REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" REX_CONFIG_DIR="$XDG_CONFIG_HOME/rex" bash "$ROOT/install.sh"
+rex config reload
+rex actions | awk '$1 ~ /^atuin_/ {n++} END {exit n != 7}'
+export REX_ATUIN_PLUGIN_ROOT="$XDG_CONFIG_HOME/rex/plugins/rex-atuin"
 export REX_ATUIN_FIXTURE="$base"
 export REX_ATUIN_BIN="$HOME/bin/atuin"
 
@@ -185,6 +192,10 @@ trap 'exit 143' TERM
 created="$(rex session new rex-atuin-e2e -c "$repo" --shell=none --json -- sleep 180)"
 session_id="$(jq -er '.session_id' <<< "$created")"
 origin_block="$(jq -er '.initial_windows[0].block_ids[0]' <<< "$created")"
+
+rex do atuin_handoff -s "$session_id" -b "$origin_block" save=true key=handoff/installed --json |
+  jq -e '.saved == "handoff/installed"'
+test -s "$kv_dir/rex-atuin/handoff__installed"
 
 run_action() {
   local picks="$1" inputs="$2" action="$3"
