@@ -129,12 +129,21 @@ case "\${1:-}" in
         ;;
     esac
     ;;
+  sync)
+    echo SYNC >> "\$LAUNCH_LOG"
+    ;;
   threads)
     case "\${2:-}" in
       list)
         printf '[{"atuin_id":"thr-rex-1","harness":"codex","message_count":5,"cwd":"%s","preview":"line one\\nline two"}]\n' "$repo"
         ;;
+      show)
+        exit 1
+        ;;
       resume)
+        if [[ "\$3" == --in ]]; then
+          printf 'CONTINUE:%s:%s\\n' "\$4" "\$5" >> "\$LAUNCH_LOG"
+        fi
         printf 'THREAD:%s|PWD:%s\n' "\${3:-}" "\$PWD" >> "\$LAUNCH_LOG"
         exec sleep 60
         ;;
@@ -224,7 +233,7 @@ wait_for_log() {
 }
 
 PASS=0
-TOTAL=13
+TOTAL=14
 pass() {
   PASS=$((PASS + 1))
   printf 'PASS [%d/%d] %s\n' "$PASS" "$TOTAL" "$1"
@@ -325,6 +334,11 @@ jq -e '.thread_id == "thr-rex-1" and .mode == "split"' <<< "$th" >/dev/null
 has_block "$th_blk"
 wait_for_log "THREAD:thr-rex-1|PWD:$repo"
 pass "atuin_threads resumes thread in real Rex split"
+
+run_action "" "" atuin_threads id=remote-thread harness=codex >/dev/null
+wait_for_log "CONTINUE:codex:remote-thread"
+[[ "$(grep -E '^(SYNC|CONTINUE:)' "$launch_log")" == $'SYNC\nCONTINUE:codex:remote-thread' ]]
+pass "missing remote thread syncs before a single cross-harness resume"
 
 # 12. atuin_settings interactive reset deletes KV key and restores init.lua defaults
 sr="$(run_action "reset" "" atuin_settings)"
