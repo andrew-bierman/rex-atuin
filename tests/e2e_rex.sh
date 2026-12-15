@@ -233,7 +233,7 @@ wait_for_log() {
 }
 
 PASS=0
-TOTAL=13
+TOTAL=14
 pass() {
   PASS=$((PASS + 1))
   printf 'PASS [%d/%d] %s\n' "$PASS" "$TOTAL" "$1"
