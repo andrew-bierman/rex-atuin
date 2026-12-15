@@ -59,7 +59,7 @@ def test(root):
             os.environ.clear()
             runtime = home / "run"
             runtime.mkdir(mode=0o700)
-            os.environ.update(env, HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
+            os.environ.update(env, REX_SYNC_ISOLATED="1", HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
             def auth(*args, **extra):
                 result = subprocess.run(["atuin", *args], env=dict(os.environ, **extra),
                     capture_output=True, stdin=subprocess.DEVNULL, timeout=60)

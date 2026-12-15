@@ -88,10 +88,14 @@ def worker(files, token, source_session=None):
                     seed = base / "seed"
                     seed.write_text("""#!/bin/sh
 set -eu
+export ATUIN_SESSION="$THREAD"
+export PATH="$(dirname "$ATUIN"):/usr/bin:/bin"
+exec 2>"$READY.error"
+trap 'echo failed > "$READY.failed"' EXIT
 echo start > "$READY.step"
 id=$(atuin history start -- "$MARKER")
 echo end > "$READY.step"
-atuin history end --exit 0 "$id"
+atuin history end --exit 0 --duration 1000000 "$id"
 echo thread > "$READY.step"
 atuin threads push --harness antigravity --session "$THREAD" < "$MESSAGES"
 touch "$READY"
@@ -105,13 +109,17 @@ exec sleep 900
                     origin = json.loads(run(*cli, "session", "new", token, "-c", str(project if not receive else base),
                                             "--shell=none", "--json", "--", *(
                                             ["sleep", "900"] if receive else ["/usr/bin/env", "MARKER=" + marker,
-                                             "MESSAGES=" + str(data), "THREAD=" + thread, "READY=" + str(base / "ready"),
+                                             "ATUIN=" + atuin, "MESSAGES=" + str(data), "THREAD=" + thread, "READY=" + str(base / "ready"),
                                              str(seed)])))
                     sid = origin["session_id"]
                     bid = origin["initial_windows"][0]["block_ids"][0]
                     action = [*cli, "do", "atuin_handoff", "-s", sid, "-b", bid, "--json", "key=" + key]
                     if not receive:
                         for _ in range(600):
+                            if (base / "ready.failed").exists():
+                                if os.environ.get("REX_SYNC_ISOLATED") == "1":
+                                    print((base / "ready.error").read_text()[:500], flush=True)
+                                raise SystemExit("Source failed at " + (base / "ready.step").read_text())
                             if (base / "ready").exists():
                                 break
                             time.sleep(.1)
