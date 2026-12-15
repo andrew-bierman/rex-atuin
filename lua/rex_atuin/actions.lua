@@ -524,6 +524,16 @@ function M.define(cfg)
       end
       if chosen:sub(1, 1) == "-" then error("invalid thread id", 0) end
       argv[#argv + 1] = chosen
+      if args.id and args.harness then
+        -- A handoff key can arrive before the thread. Check in the new pane,
+        -- never on the Rex event loop. Only the read may trigger a sync.
+        argv = { "/bin/sh", "-c", [=[
+if ! "$1" threads show "$3" --style json >/dev/null 2>&1; then
+  "$1" sync >/dev/null || exit $?
+fi
+exec "$1" threads resume --in "$2" "$3"
+]=], "rex-atuin", cfg.atuin_bin, args.harness, chosen }
+      end
       local out = split_or_open(cfg, ctx, args.target, argv, cwd)
       out.thread_id = chosen
       return out
