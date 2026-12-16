@@ -132,6 +132,11 @@ case "\${1:-}" in
   sync)
     echo SYNC >> "\$LAUNCH_LOG"
     ;;
+  resume)
+    shift
+    printf 'RESUME:%s|PWD:%s\n' "\$*" "\$PWD" >> "\$LAUNCH_LOG"
+    exec sleep 60
+    ;;
   threads)
     case "\${2:-}" in
       list)
@@ -186,7 +191,7 @@ ln -s "$HOME/bin/atuin" "$HOME/.local/bin/atuin"
 ln -s "$HOME/bin/atuin" "$HOME/.atuin/bin/atuin"
 REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" REX_CONFIG_DIR="$XDG_CONFIG_HOME/rex" bash "$ROOT/install.sh"
 rex config reload
-rex actions | awk '$1 ~ /^atuin_/ {n++} END {exit n != 7}'
+rex actions | awk '$1 ~ /^atuin_/ {n++} END {exit n != 5}'
 export REX_ATUIN_PLUGIN_ROOT="$XDG_CONFIG_HOME/rex/plugins/rex-atuin"
 export REX_ATUIN_FIXTURE="$base"
 export REX_ATUIN_BIN="$HOME/bin/atuin"
@@ -206,9 +211,10 @@ created="$(rex session new rex-atuin-e2e -c "$repo" --shell=none --json -- sleep
 session_id="$(jq -er '.session_id' <<< "$created")"
 origin_block="$(jq -er '.initial_windows[0].block_ids[0]' <<< "$created")"
 
-rex do atuin_handoff -s "$session_id" -b "$origin_block" save=true key=handoff/installed --json |
-  jq -e '.saved == "handoff/installed"'
-test -s "$kv_dir/rex-atuin/handoff__installed"
+rex do atuin_settings -s "$session_id" -b "$origin_block" key=split_ratio value=0.35 --json |
+  jq -e '.key == "split_ratio" and .value == 0.35'
+rex do atuin_settings -s "$session_id" -b "$origin_block" reset=true --json |
+  jq -e '.reset == true'
 
 run_action() {
   local picks="$1" inputs="$2" action="$3"
@@ -237,16 +243,16 @@ wait_for_log() {
 }
 
 PASS=0
-TOTAL=17
+TOTAL=18
 pass() {
   PASS=$((PASS + 1))
   printf 'PASS [%d/%d] %s\n' "$PASS" "$TOTAL" "$1"
 }
 
-# 1. rex config check reports all 7 actions
+# 1. rex config check reports all 8 actions when kv_handoff=true
 check_out="$(rex config check "$ROOT/tests/e2e_rex_init.lua")"
-grep -qx 'actions: 7' <<< "$check_out"
-pass "rex config check registers all 7 actions"
+grep -qx 'actions: 8' <<< "$check_out"
+pass "rex config check registers all 8 actions"
 
 # 2. atuin_settings interactive pick + input persists to KV
 s_dir="$(run_action "split_direction,vertical" "" atuin_settings)"
@@ -364,6 +370,14 @@ jq -e '.thread_id == "thr-rex-1" and .fork == true and .mode == "split"' <<< "$t
 has_block "$thf_blk"
 wait_for_log "THREAD:--fork|PWD:$repo"
 pass "atuin_threads interactive fork passes --fork"
+
+# 11e. atuin_resume opens native atuin resume TUI directly
+res_tui="$(run_action "" "" atuin_resume)"
+res_blk="$(jq -er '.block_id' <<< "$res_tui")"
+jq -e '.mode == "split"' <<< "$res_tui" >/dev/null
+has_block "$res_blk"
+wait_for_log "RESUME:|PWD:$repo"
+pass "atuin_resume opens native atuin resume TUI in real Rex split"
 
 # 12. atuin_settings interactive reset deletes KV key and restores init.lua defaults
 sr="$(run_action "reset" "" atuin_settings)"

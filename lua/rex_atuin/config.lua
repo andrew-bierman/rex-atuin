@@ -203,6 +203,7 @@ function M.defaults()
     split_ratio = 0.5, -- 0.0..1.0 (values > 1 like 50 are normalized to 0.5)
     history_limit = 8,
     kv_namespace = "rex-atuin",
+    kv_handoff = false,
     exclude_subagents = true,
     keys = {}, -- e.g. { atuin_switch_harness = "ctrl+alt+a" }
     harness_order = { "claude", "codex", "opencode", "gemini", "agy" },
