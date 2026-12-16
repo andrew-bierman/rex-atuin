@@ -872,7 +872,7 @@ local function scan_resume_record(val, depth)
   return nil, nil
 end
 
-local function detect_current_pane_thread(cfg, ctx, cwd, recent_threads)
+local function detect_current_pane_thread(plugin_cfg, ctx, cwd, recent_threads)
   -- Tier 1: Rex terminal.program_resume_records (running AI agent UUID in this pane)
   if ctx and ctx.session_id and ctx.block_id and type(rex) == "table" and rex.call ~= nil then
     local ok, res = pcall(rex.call, TERMINAL .. ".program_resume_records", {
@@ -921,14 +921,14 @@ local function detect_current_pane_thread(cfg, ctx, cwd, recent_threads)
         return t
       end
     end
-    local scoped = atuin.threads_list(cfg, { workspace = cwd, limit = 1 })
+    local scoped = atuin.threads_list(plugin_cfg, { workspace = cwd, limit = 1 })
     if scoped and scoped[1] then
       return scoped[1]
     end
   end
 
   -- Tier 3: Focused Rex window label
-  if cfg.search_rex_titles then
+  if plugin_cfg.search_rex_titles then
     local _, win_label = current_rex_labels(ctx)
     if win_label and win_label ~= "" and not win_label:match("^Window [0-9a-f]+$") then
       local words = {}
@@ -936,7 +936,7 @@ local function detect_current_pane_thread(cfg, ctx, cwd, recent_threads)
         if #w >= 3 then words[#words + 1] = w end
       end
       if #words > 0 then
-        local hits = atuin.threads_search(cfg, table.concat(words, " "), { limit = 1 })
+        local hits = atuin.threads_search(plugin_cfg, table.concat(words, " "), { limit = 1 })
         if hits and hits[1] then
           return hits[1]
         end
