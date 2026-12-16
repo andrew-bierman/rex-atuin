@@ -243,6 +243,71 @@ local function save_handoff(cfg, ctx, cwd, key, harness, note)
   return hkey, err
 end
 
+local THREAD_HARNESS_CHOICES = {
+  { id = "antigravity", title = "Antigravity (agy)", subtitle = "Continue in Antigravity CLI" },
+  { id = "claude-code", title = "Claude Code", subtitle = "Continue in Claude Code" },
+  { id = "codex", title = "Codex CLI", subtitle = "Continue in OpenAI Codex CLI" },
+  { id = "opencode", title = "OpenCode", subtitle = "Continue in OpenCode" },
+  { id = "pi", title = "Pi", subtitle = "Continue in Pi" },
+  { id = "copilot", title = "Copilot", subtitle = "Continue in GitHub Copilot CLI" },
+  { id = "hermes", title = "Hermes", subtitle = "Continue in Hermes" },
+}
+
+local function pick_thread_harness(orig_harness, thread_id)
+  local items = {
+    {
+      id = "__same__",
+      title = "Original harness" .. (orig_harness and (" (" .. orig_harness .. ")") or ""),
+      subtitle = "atuin threads resume " .. thread_id,
+      icon = "play.fill",
+    },
+  }
+  for _, h in ipairs(THREAD_HARNESS_CHOICES) do
+    if h.id ~= orig_harness then
+      items[#items + 1] = {
+        id = h.id,
+        title = h.title,
+        subtitle = h.subtitle,
+        icon = "arrow.triangle.branch",
+      }
+    end
+  end
+  local chosen, why = rex.ui.pick{
+    title = "Resume Thread In Harness",
+    placeholder = "Keep original or convert with --in",
+    items = items,
+  }
+  if not chosen then
+    return nil, why
+  end
+  return chosen, nil
+end
+
+local function sync_resume_argv(atuin_bin, dest_harness, thread_id)
+  -- A handoff key can arrive before the thread. Check in the new pane,
+  -- never on the Rex event loop. Only the read may trigger a sync.
+  return { "/bin/sh", "-c", [=[
+if ! "$1" threads show "$3" --style json >/dev/null 2>&1; then
+  "$1" sync >/dev/null || exit $?
+fi
+exec "$1" threads resume --in "$2" "$3"
+]=], "rex-atuin", atuin_bin, dest_harness, thread_id }
+end
+
+local function thread_picker_items(threads, by_id)
+  local items = {}
+  for _, t in ipairs(threads) do
+    if by_id then by_id[t.id] = t end
+    items[#items + 1] = {
+      id = t.id,
+      title = t.summary,
+      subtitle = t.subtitle or t.id,
+      icon = "bubble.left.and.bubble.right",
+    }
+  end
+  return items
+end
+
 function M.define(cfg)
   rex.action{
     name = "atuin_switch_harness",
@@ -250,7 +315,7 @@ function M.define(cfg)
     category = "Atuin",
     description = "Save recent Atuin history + git context into synced KV and launch another harness in a new pane.",
     keywords = "atuin harness claude codex opencode gemini agy handoff switch",
-    args = { harness = "string?", target = "string?", note = "string?", pick = "boolean?", auto = "boolean?" },
+    args = { harness = "string?", target = "string?", note = "string?", pick = "boolean?", auto = "boolean?", thread = "string?" },
     run = function(ctx, args)
       sync_settings(cfg)
       local key, spec, model, via_profile
@@ -274,7 +339,16 @@ function M.define(cfg)
       if kv_err and type(rex) == "table" and rex.log ~= nil then
         rex.log("warn", "rex-atuin: kv_set skipped (" .. tostring(kv_err) .. ")")
       end
-      local out = split_or_open(cfg, ctx, args.target, harness_argv(spec, key, model), cwd, {
+      local launch_argv
+      if args.thread and args.thread ~= "" then
+        if args.thread:sub(1, 1) == "-" then error("invalid thread id", 0) end
+        local norm_harness, herr = atuin.normalize_thread_harness(key)
+        if not norm_harness then error(herr, 0) end
+        launch_argv = sync_resume_argv(cfg.atuin_bin, norm_harness, args.thread)
+      else
+        launch_argv = harness_argv(spec, key, model)
+      end
+      local out = split_or_open(cfg, ctx, args.target, launch_argv, cwd, {
         env = {
           REX_ATUIN_HANDOFF_KEY = handoff_key,
           REX_ATUIN_FROM_BLOCK = ctx and ctx.block_id or "",
@@ -284,6 +358,9 @@ function M.define(cfg)
       out.model = model
       out.profile = via_profile
       out.handoff_key = handoff_key
+      if args.thread and args.thread ~= "" then
+        out.thread_id = args.thread
+      end
       return out
     end,
   }
@@ -495,47 +572,115 @@ function M.define(cfg)
     name = "atuin_threads",
     title = "Atuin: Resume Captured Agent Thread",
     category = "Atuin",
-    description = "Pick a captured coding-agent thread from `atuin threads` and resume it in a new split pane.",
-    keywords = "atuin threads resume ai harness",
-    args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?", harness = "string?" },
+    description = "Search or pick a captured coding-agent thread from `atuin threads` and resume it (optionally in another harness).",
+    keywords = "atuin threads resume search ai harness agy codex claude",
+    args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?", harness = "string?", query = "string?" },
     run = function(ctx, args)
       sync_settings(cfg)
       local cwd = pane_cwd(ctx)
+      local limit = args.limit or 50
       local chosen = args.id
+      local dest_harness = args.harness
       if not chosen then
-        local threads = atuin.threads_list(cfg, { limit = args.limit or 25, workspace = args.workspace })
-        if #threads == 0 then return { message = "no captured Atuin threads found" } end
+        local threads
+        if args.query and args.query ~= "" then
+          threads = atuin.threads_search(cfg, args.query, { limit = limit })
+          if #threads == 0 then return { message = "no matching Atuin threads for: " .. args.query } end
+        else
+          threads = atuin.threads_list(cfg, { limit = limit, workspace = args.workspace })
+        end
+        local by_id = {}
         local items = {}
-        for _, t in ipairs(threads) do
-          items[#items + 1] = { id = t.id, title = t.summary, subtitle = t.subtitle or t.id, icon = "bubble.left.and.bubble.right" }
+        if not (args.query and args.query ~= "") then
+          items[#items + 1] = {
+            id = "__search__",
+            title = "Search all Atuin threads...",
+            subtitle = "Full-text search across every captured thread (titles, messages, tools)",
+            icon = "magnifyingglass",
+          }
+          if cwd ~= "" and not args.workspace then
+            items[#items + 1] = {
+              id = "__cwd__",
+              title = "Filter to current directory (" .. cwd .. ")",
+              subtitle = "List threads whose cwd is at or under this pane's directory",
+              icon = "folder",
+            }
+          end
+        end
+        for _, item in ipairs(thread_picker_items(threads, by_id)) do
+          items[#items + 1] = item
         end
         local why
-        chosen, why = rex.ui.pick{ title = "Atuin Agent Threads", placeholder = "Pick a thread to resume", items = items }
+        chosen, why = rex.ui.pick{ title = "Atuin Agent Threads", placeholder = "Pick a thread or search all", items = items }
         if not chosen then
           if why == "cancelled" then return end
           error(why, 0)
         end
-      end
-      local argv = { cfg.atuin_bin, "threads", "resume" }
-      if args.harness then
-        if not args.harness:match("^[a-z][a-z0-9-]*$") then error("invalid destination harness", 0) end
-        argv[#argv + 1] = "--in"
-        argv[#argv + 1] = args.harness
+        if chosen == "__search__" then
+          local q, qwhy = rex.ui.input{
+            title = "Search Atuin Threads",
+            placeholder = "Keywords (e.g. macos tiling, runtime.lua)",
+            confirm = "Search",
+          }
+          if not q or q:gsub("^%s+", ""):gsub("%s+$", "") == "" then
+            if qwhy == "cancelled" or not qwhy then return end
+            error(qwhy, 0)
+          end
+          local found = atuin.threads_search(cfg, q, { limit = limit })
+          if #found == 0 then return { message = "no matching Atuin threads for: " .. q } end
+          by_id = {}
+          local swhy
+          chosen, swhy = rex.ui.pick{
+            title = "Atuin Thread Search: " .. q,
+            placeholder = "Pick a matching thread to resume",
+            items = thread_picker_items(found, by_id),
+          }
+          if not chosen then
+            if swhy == "cancelled" then return end
+            error(swhy, 0)
+          end
+        elseif chosen == "__cwd__" then
+          local scoped = atuin.threads_list(cfg, { limit = limit, workspace = cwd })
+          if #scoped == 0 then return { message = "no captured Atuin threads in " .. cwd } end
+          by_id = {}
+          local cwhy
+          chosen, cwhy = rex.ui.pick{
+            title = "Atuin Threads (" .. cwd .. ")",
+            placeholder = "Pick a thread to resume",
+            items = thread_picker_items(scoped, by_id),
+          }
+          if not chosen then
+            if cwhy == "cancelled" then return end
+            error(cwhy, 0)
+          end
+        end
+        if not dest_harness then
+          local orig_harness = by_id[chosen] and by_id[chosen].harness or nil
+          local picked_harness, hwhy = pick_thread_harness(orig_harness, chosen)
+          if not picked_harness then
+            if hwhy == "cancelled" then return end
+            error(hwhy, 0)
+          end
+          if picked_harness ~= "__same__" then
+            dest_harness = picked_harness
+          end
+        end
       end
       if chosen:sub(1, 1) == "-" then error("invalid thread id", 0) end
-      argv[#argv + 1] = chosen
-      if args.id and args.harness then
-        -- A handoff key can arrive before the thread. Check in the new pane,
-        -- never on the Rex event loop. Only the read may trigger a sync.
-        argv = { "/bin/sh", "-c", [=[
-if ! "$1" threads show "$3" --style json >/dev/null 2>&1; then
-  "$1" sync >/dev/null || exit $?
-fi
-exec "$1" threads resume --in "$2" "$3"
-]=], "rex-atuin", cfg.atuin_bin, args.harness, chosen }
+      local argv
+      if dest_harness then
+        local norm_harness, herr = atuin.normalize_thread_harness(dest_harness)
+        if not norm_harness then error(herr, 0) end
+        dest_harness = norm_harness
+        argv = sync_resume_argv(cfg.atuin_bin, dest_harness, chosen)
+      else
+        argv = { cfg.atuin_bin, "threads", "resume", chosen }
       end
       local out = split_or_open(cfg, ctx, args.target, argv, cwd)
       out.thread_id = chosen
+      if dest_harness then
+        out.harness = dest_harness
+      end
       return out
     end,
   }

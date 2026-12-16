@@ -260,6 +260,72 @@ local function parse_threads_plain(out)
   return threads
 end
 
+M.THREAD_HARNESS_ALIASES = {
+  agy = "antigravity",
+  claude = "claude-code",
+}
+
+function M.normalize_thread_harness(name)
+  if type(name) ~= "string" then
+    return nil, "invalid destination harness"
+  end
+  local clean = name:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+  if clean == "" then
+    return nil, "invalid destination harness"
+  end
+  local mapped = M.THREAD_HARNESS_ALIASES[clean] or clean
+  if not mapped:match("^[a-z][a-z0-9-]*$") then
+    return nil, "invalid destination harness"
+  end
+  return mapped, nil
+end
+
+local function format_thread_entry(item)
+  if type(item) ~= "table" then return nil end
+  local t = type(item.session) == "table" and item.session or item
+  local id = t.atuin_id or t.id or t.session_id
+  if not id or id == "" then return nil end
+  local raw_title = (type(t.title) == "string" and t.title ~= "" and t.title)
+    or (type(t.preview) == "string" and t.preview ~= "" and t.preview)
+    or id
+  local title = raw_title:gsub("[%s]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  if #title > 80 then
+    title = title:sub(1, 80)
+  end
+  if title == "" then
+    title = id
+  end
+  local meta = {}
+  if t.harness and t.harness ~= "" then meta[#meta + 1] = t.harness end
+  if t.message_count then meta[#meta + 1] = tostring(t.message_count) .. " msgs" end
+  if t.cwd and t.cwd ~= "" then meta[#meta + 1] = t.cwd end
+  return {
+    id = id,
+    summary = title,
+    subtitle = #meta > 0 and table.concat(meta, " · ") or id,
+    harness = t.harness,
+    cwd = t.cwd,
+  }
+end
+
+local function decode_threads_json(out)
+  if not (type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil) then
+    return nil
+  end
+  local decoded = rex.json.decode(out)
+  if type(decoded) ~= "table" then
+    return nil
+  end
+  local threads = {}
+  for _, item in ipairs(decoded) do
+    local entry = format_thread_entry(item)
+    if entry then
+      threads[#threads + 1] = entry
+    end
+  end
+  return threads
+end
+
 function M.threads_list(cfg, opts)
   if type(opts) == "number" then
     opts = { limit = opts }
@@ -290,39 +356,53 @@ function M.threads_list(cfg, opts)
     return {}, err
   end
 
-  if use_json then
-    local decoded = rex.json.decode(out)
-    if type(decoded) == "table" then
-      local threads = {}
-      for _, t in ipairs(decoded) do
-        local id = t.atuin_id or t.id or t.session_id
-        if id and id ~= "" then
-          local raw_title = (type(t.title) == "string" and t.title ~= "" and t.title)
-            or (type(t.preview) == "string" and t.preview ~= "" and t.preview)
-            or id
-          local title = raw_title:gsub("[%s]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-          if #title > 80 then
-            title = title:sub(1, 80)
-          end
-          if title == "" then
-            title = id
-          end
-          local meta = {}
-          if t.harness and t.harness ~= "" then meta[#meta + 1] = t.harness end
-          if t.message_count then meta[#meta + 1] = tostring(t.message_count) .. " msgs" end
-          if t.cwd and t.cwd ~= "" then meta[#meta + 1] = t.cwd end
-          threads[#threads + 1] = {
-            id = id,
-            summary = title,
-            subtitle = #meta > 0 and table.concat(meta, " · ") or id,
-            harness = t.harness,
-            cwd = t.cwd,
-          }
-        end
-      end
-      return threads, nil
+  local decoded = decode_threads_json(out)
+  if decoded then
+    return decoded, nil
+  end
+
+  return parse_threads_plain(out), nil
+end
+
+function M.threads_search(cfg, query, opts)
+  opts = opts or {}
+  local terms = {}
+  for w in tostring(query or ""):gmatch("%S+") do
+    terms[#terms + 1] = w
+  end
+  if #terms == 0 then
+    return {}, "empty search query"
+  end
+
+  local use_json = type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil
+  local argv = { cfg.atuin_bin, "threads", "search" }
+  if opts.harness and opts.harness ~= "" then
+    local norm, herr = M.normalize_thread_harness(opts.harness)
+    if not norm then
+      return {}, herr
     end
-    -- Fall through cleanly if JSON decode failed on non-JSON mock/output.
+    argv[#argv + 1] = "--harness"
+    argv[#argv + 1] = norm
+  end
+  argv[#argv + 1] = "--limit"
+  argv[#argv + 1] = tostring(opts.limit or 25)
+  if use_json then
+    argv[#argv + 1] = "--style"
+    argv[#argv + 1] = "json"
+  end
+  argv[#argv + 1] = "--"
+  for _, w in ipairs(terms) do
+    argv[#argv + 1] = w
+  end
+
+  local out, err = exec_capture(argv)
+  if not out then
+    return {}, err
+  end
+
+  local decoded = decode_threads_json(out)
+  if decoded then
+    return decoded, nil
   end
 
   return parse_threads_plain(out), nil

@@ -137,6 +137,9 @@ case "\${1:-}" in
       list)
         printf '[{"atuin_id":"thr-rex-1","harness":"codex","message_count":5,"cwd":"%s","preview":"line one\\nline two"}]\n' "$repo"
         ;;
+      search)
+        printf '[{"session":{"atuin_id":"thr-search-1","harness":"codex","message_count":9,"cwd":"%s","preview":"macos tiling search hit"}}]\n' "$repo"
+        ;;
       show)
         exit 1
         ;;
@@ -178,8 +181,9 @@ chmod 700 "$HOME/bin/e2e-replay-cmd"
 
 # Install the candidate with the documented layout. Exercise the generated
 # setup under a service PATH where only the fallback can find Atuin.
-mkdir -p "$HOME/.local/bin"
+mkdir -p "$HOME/.local/bin" "$HOME/.atuin/bin"
 ln -s "$HOME/bin/atuin" "$HOME/.local/bin/atuin"
+ln -s "$HOME/bin/atuin" "$HOME/.atuin/bin/atuin"
 REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" REX_CONFIG_DIR="$XDG_CONFIG_HOME/rex" bash "$ROOT/install.sh"
 rex config reload
 rex actions | awk '$1 ~ /^atuin_/ {n++} END {exit n != 7}'
@@ -233,7 +237,7 @@ wait_for_log() {
 }
 
 PASS=0
-TOTAL=14
+TOTAL=16
 pass() {
   PASS=$((PASS + 1))
   printf 'PASS [%d/%d] %s\n' "$PASS" "$TOTAL" "$1"
@@ -328,17 +332,30 @@ has_block "$rb_blk"
 pass "atuin_runbooks runs script in real Rex split and keeps pane open"
 
 # 11. atuin_threads interactive pick resumes thread in real Rex split
-th="$(run_action "thr-rex-1" "" atuin_threads)"
+th="$(run_action "thr-rex-1,__same__" "" atuin_threads)"
 th_blk="$(jq -er '.block_id' <<< "$th")"
 jq -e '.thread_id == "thr-rex-1" and .mode == "split"' <<< "$th" >/dev/null
 has_block "$th_blk"
 wait_for_log "THREAD:thr-rex-1|PWD:$repo"
 pass "atuin_threads resumes thread in real Rex split"
 
+# 11b. atuin_threads interactive search + destination harness picker
+ths="$(run_action "__search__,thr-search-1,antigravity" "tiling" atuin_threads)"
+ths_blk="$(jq -er '.block_id' <<< "$ths")"
+jq -e '.thread_id == "thr-search-1" and .harness == "antigravity" and .mode == "split"' <<< "$ths" >/dev/null
+has_block "$ths_blk"
+wait_for_log "CONTINUE:antigravity:thr-search-1"
+pass "atuin_threads interactive search and destination harness picker work"
+
 run_action "" "" atuin_threads id=remote-thread harness=codex >/dev/null
 wait_for_log "CONTINUE:codex:remote-thread"
-[[ "$(grep -E '^(SYNC|CONTINUE:)' "$launch_log")" == $'SYNC\nCONTINUE:codex:remote-thread' ]]
+[[ "$(grep -E '^(SYNC|CONTINUE:)' "$launch_log")" == *$'SYNC\nCONTINUE:codex:remote-thread'* ]]
 pass "missing remote thread syncs before a single cross-harness resume"
+
+# 11c. atuin_threads normalizes harness=agy -> antigravity
+run_action "" "" atuin_threads id=remote-thread harness=agy >/dev/null
+wait_for_log "CONTINUE:antigravity:remote-thread"
+pass "atuin_threads normalizes harness=agy to antigravity"
 
 # 12. atuin_settings interactive reset deletes KV key and restores init.lua defaults
 sr="$(run_action "reset" "" atuin_settings)"

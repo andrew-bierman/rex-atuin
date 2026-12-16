@@ -130,12 +130,12 @@ All `setup(opts)` keys are optional:
 
 | Action | Args | Description |
 | --- | --- | --- |
-| `atuin_switch_harness` | `harness?`, `target?`, `note?`, `pick?` | Save recent directory Atuin history + git context into `atuin kv` and launch a harness with `REX_ATUIN_HANDOFF_KEY`. With no `harness`, launches the **active [agent-run](https://github.com/andrew-bierman/dotfiles/blob/main/docs/guides/agent-run.md) profile's first non-exhausted entry** (e.g. `agy --model claude-sonnet-5-5-medium`; exhaustion comes from `~/.cache/agent-run/exhausted.json`, `github-copilot/*` skipped). Falls back to the picker when no profile is available; `pick=true` forces the picker. |
+| `atuin_switch_harness` | `harness?`, `target?`, `note?`, `pick?`, `auto?`, `thread?` | Save recent directory Atuin history + git context into `atuin kv` and launch a harness with `REX_ATUIN_HANDOFF_KEY` (or resume `thread` in that harness when `thread` is given). With no `harness`, launches the **active [agent-run](https://github.com/andrew-bierman/dotfiles/blob/main/docs/guides/agent-run.md) profile's first non-exhausted entry** (e.g. `agy --model claude-sonnet-5-5-medium`; exhaustion comes from `~/.cache/agent-run/exhausted.json`, `github-copilot/*` skipped). Falls back to the picker when no profile is available; `pick=true` forces the picker. |
 | `atuin_switch_profile` | `profile?` | Pick the active agent-run profile from `atuin kv` namespace `agent-run` (key `profiles`; offline fallback `~/.config/agent-run/profiles.json`), write key `active`, and show the resulting chain. Optional: needs `rex.json.decode` and a profile set stored under the `agent-run` KV namespace (or the JSON fallback file above). Without profiles, `atuin_switch_harness` just shows the picker. |
 | `atuin_handoff` | `key?`, `save?`, `target?`, `note?` | Save the current pane's context to `atuin kv` (`save=true`), or pick and resume a synced handoff from another machine. |
 | `atuin_replay` | `failed?`, `target?`, `limit?` | Browse directory-scoped Atuin shell history (all or failed only) and run in a split or paste to the prompt. |
 | `atuin_runbooks` | `name?`, `target?` | Pick and run a synced Atuin script/runbook (`atuin scripts list` / `atuin scripts run`). |
-| `atuin_threads` | `id?`, `target?`, `limit?`, `workspace?` | Browse and resume captured AI coding threads (`atuin threads list` / `atuin threads resume`). |
+| `atuin_threads` | `id?`, `target?`, `limit?`, `workspace?`, `harness?`, `query?` | Search (`atuin threads search`), browse (`atuin threads list`), and resume captured AI coding threads (`atuin threads resume`). Interactive palette includes full-text search, current-directory filter, and destination harness picker (`--in`, normalizing `agy` → `antigravity`, `claude` → `claude-code`). |
 | `atuin_settings` | `key?`, `value?`, `reset?` | Interactive palette UI (`rex.ui.pick` / `rex.ui.input`) to view and update `target`, `split_direction`, `split_side`, `split_ratio`, `history_limit`, and `exclude_subagents`, or reset to `init.lua` defaults. Persists overrides as JSON in `atuin kv` (`namespace = kv_namespace`, `key = settings/overrides`), updates the live in-memory config immediately (no `rex config reload` needed), and syncs across machines. |
 
 Examples via `rex do`:
@@ -147,6 +147,7 @@ rex do atuin_handoff key=handoff/my-repo target=new_window
 rex do atuin_replay failed=true limit=20
 rex do atuin_runbooks name=deploy-staging
 rex do atuin_threads limit=15
+rex do atuin_threads query="macos tiling" harness=agy
 rex do atuin_threads id=THREAD_ID harness=codex
 rex do atuin_settings key=split_direction value=vertical
 rex do atuin_settings reset=true
