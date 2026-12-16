@@ -140,7 +140,11 @@ if [ -n "$LUA_BIN" ]; then
     assert(#a.kv_list(cfg) == 0, "expected No keys found to parse as empty")
   '
 
-  REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
+  mkdir -p "$FAKE_BIN/codex"
+  cat > "$FAKE_BIN/codex/session_index.jsonl" <<'EOF'
+{"id":"01a275c7-b4b0-70d1-ac6d-f4e7396979ec","thread_name":"Explore simple macOS tiling","updated_at":"2026-12-14T18:20:50Z"}
+EOF
+  CODEX_HOME="$FAKE_BIN/codex" REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
     package.path = "'"$ROOT"'/lua/?.lua;" .. package.path
     local defined_actions = {}
     local last_split, last_kv = nil, nil
@@ -231,7 +235,7 @@ if [ -n "$LUA_BIN" ]; then
         if argv[2] == "threads" and argv[3] == "search" then
           return { ok = true, code = 0, stdout = "search-json", stderr = "" }
         end
-        return prev_exec(_, argv)
+        return prev_exec(argv)
       end,
     })
     _G.rex.json.decode = function(s)
@@ -243,13 +247,29 @@ if [ -n "$LUA_BIN" ]; then
       return prev_decode(s)
     end
     local searched = a.threads_search(cfg, "macos tiling", { limit = 5 })
-    assert(#searched == 1 and searched[1].id == "thr-search-1" and searched[1].harness == "codex", "expected search JSON decode")
+    assert(#searched == 2 and searched[1].id == "01a275c7-b4b0-70d1-ac6d-f4e7396979ec" and searched[2].id == "thr-search-1", "expected codex title + search JSON decode")
     _G.rex.ui.pick = function() return "thr-search-1" end
     local th_q = defined_actions.atuin_threads.run(ctx, { query = "macos tiling", harness = "agy" })
     assert(th_q.thread_id == "thr-search-1" and th_q.harness == "antigravity", "expected agy normalized to antigravity")
     assert(last_split.layout.options.command[1] == expected_shell)
     assert(last_split.layout.options.command[3]:find("antigravity", 1, true), "expected antigravity in command")
     assert(last_split.layout.options.command[3]:find("thr-search-1", 1, true), "expected thr-search-1 in command")
+
+    -- Codex session_index.jsonl title matching + list enrichment
+    local codex_hits = a.threads_search(cfg, "explore simple macos tiling", { limit = 5 })
+    assert(codex_hits[1] and codex_hits[1].id == "01a275c7-b4b0-70d1-ac6d-f4e7396979ec", "expected codex session_index hit first")
+    assert(codex_hits[1].summary == "Explore simple macOS tiling" and codex_hits[1].harness == "codex")
+    _G.rex.json.decode = function(s)
+      if s == "threads-json" then
+        return {
+          { atuin_id = "01a275c9", session_id = "01a275c7-b4b0-70d1-ac6d-f4e7396979ec", harness = "codex", message_count = 1350, cwd = "/tmp", preview = "raw prompt" },
+        }
+      end
+      return prev_decode(s)
+    end
+    local enriched = a.threads_list(cfg, 5)
+    assert(#enriched == 1 and enriched[1].summary == "Explore simple macOS tiling", "expected threads_list to enrich codex title")
+
     _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick = prev_exec, prev_decode, prev_pick
 
     print("LUA_UNIT_OK")
@@ -359,7 +379,11 @@ if [ -n "$LUA_BIN" ]; then
   '
 
   # atuin_settings pick / input / save / load / reset + edge cases
-  REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
+  mkdir -p "$FAKE_BIN/codex"
+  cat > "$FAKE_BIN/codex/session_index.jsonl" <<'EOF'
+{"id":"01a275c7-b4b0-70d1-ac6d-f4e7396979ec","thread_name":"Explore simple macOS tiling","updated_at":"2026-12-14T18:20:50Z"}
+EOF
+  CODEX_HOME="$FAKE_BIN/codex" REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
     package.path = "'"$ROOT"'/lua/?.lua;'"$ROOT"'/lua/?/init.lua;" .. package.path
     local defined = {}
     local kv_store = {}

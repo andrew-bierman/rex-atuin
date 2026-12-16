@@ -226,16 +226,54 @@ local function default_handoff_key(cwd)
   return "handoff/" .. (slug and slug ~= "" and slug or "default")
 end
 
+local function current_rex_labels(ctx)
+  if not ctx or not ctx.session_id or type(rex) ~= "table" or type(rex.session) ~= "table" or rex.session.view == nil then
+    return nil, nil
+  end
+  local ok, view = pcall(rex.session.view, ctx.session_id)
+  if not ok or type(view) ~= "table" then
+    return nil, nil
+  end
+  local session_label = view.label
+  local window_label = nil
+  if ctx.block_id and type(view.windows) == "table" then
+    for _, w in ipairs(view.windows) do
+      if w.focused_block_id == ctx.block_id then
+        window_label = w.label
+        break
+      end
+      if type(w.layers) == "table" then
+        for _, layer in ipairs(w.layers) do
+          if type(layer.blocks) == "table" then
+            for _, b in ipairs(layer.blocks) do
+              if b.block_id == ctx.block_id then
+                window_label = w.label
+                break
+              end
+            end
+          end
+          if window_label then break end
+        end
+      end
+      if window_label then break end
+    end
+  end
+  return session_label, window_label
+end
+
 local function save_handoff(cfg, ctx, cwd, key, harness, note)
   local hkey = (key and key ~= "" and key) or default_handoff_key(cwd)
   local git = atuin.git_context(cwd)
   local hist = atuin.recent_history(cfg, cwd, { limit = cfg.history_limit })
+  local session_label, window_label = current_rex_labels(ctx)
   local payload = atuin.build_handoff_payload(cfg, {
     harness = harness,
     cwd = cwd,
     branch = git.branch,
     session_id = ctx and ctx.session_id or nil,
     block_id = ctx and ctx.block_id or nil,
+    session_label = session_label,
+    window_label = window_label,
     note = note,
     history = hist,
   })

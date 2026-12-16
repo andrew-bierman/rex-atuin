@@ -292,12 +292,86 @@ function M.normalize_thread_harness(name)
   return mapped, nil
 end
 
-local function format_thread_entry(item)
+local function parse_codex_index_line(line)
+  if type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil then
+    local ok, obj = pcall(rex.json.decode, line)
+    if ok and type(obj) == "table" and type(obj.id) == "string" and type(obj.thread_name) == "string" then
+      return obj.id, obj.thread_name, obj.updated_at
+    end
+  end
+  local id = line:match('"id"%s*:%s*"([^"]+)"')
+  local name = line:match('"thread_name"%s*:%s*"((?:[^"\\]|\\.)*)"')
+  if not name then
+    -- Lua patterns lack (?:...), so unescape-aware scan:
+    local pos = line:find('"thread_name"%s*:%s*"')
+    if pos then
+      local q = line:find('"', pos + 13)
+      if q then
+        local out, i = {}, q + 1
+        while i <= #line do
+          local c = line:sub(i, i)
+          if c == '"' then
+            name = table.concat(out)
+            break
+          elseif c == "\\" and i < #line then
+            local nxt = line:sub(i + 1, i + 1)
+            out[#out + 1] = nxt
+            i = i + 2
+          else
+            out[#out + 1] = c
+            i = i + 1
+          end
+        end
+      end
+    end
+  end
+  local updated_at = line:match('"updated_at"%s*:%s*"([^"]+)"')
+  return id, name, updated_at
+end
+
+function M.codex_thread_titles()
+  local codex_home = os.getenv("CODEX_HOME")
+  if not codex_home or codex_home == "" then
+    local home = os.getenv("HOME") or ""
+    if home == "" then return {}, {} end
+    codex_home = home .. "/.codex"
+  end
+  local fh = io.open(codex_home .. "/session_index.jsonl", "r")
+  if not fh then
+    return {}, {}
+  end
+  local by_id = {}
+  local order = {}
+  for line in fh:lines() do
+    if line ~= "" then
+      local id, name, updated_at = parse_codex_index_line(line)
+      if id and id ~= "" and name and name ~= "" then
+        if not by_id[id] then
+          order[#order + 1] = id
+        end
+        by_id[id] = { id = id, title = name, updated_at = updated_at }
+      end
+    end
+  end
+  fh:close()
+  local titles = {}
+  local ordered = {}
+  for i = #order, 1, -1 do
+    local entry = by_id[order[i]]
+    titles[entry.id] = entry.title
+    ordered[#ordered + 1] = entry
+  end
+  return titles, ordered
+end
+
+local function format_thread_entry(item, codex_titles)
   if type(item) ~= "table" then return nil end
   local t = type(item.session) == "table" and item.session or item
   local id = t.atuin_id or t.id or t.session_id
   if not id or id == "" then return nil end
+  local codex_title = (t.harness == "codex" and codex_titles and t.session_id and codex_titles[t.session_id]) or nil
   local raw_title = (type(t.title) == "string" and t.title ~= "" and t.title)
+    or codex_title
     or (type(t.preview) == "string" and t.preview ~= "" and t.preview)
     or id
   local title = raw_title:gsub("[%s]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
@@ -313,6 +387,7 @@ local function format_thread_entry(item)
   if t.cwd and t.cwd ~= "" then meta[#meta + 1] = t.cwd end
   return {
     id = id,
+    session_id = t.session_id,
     summary = title,
     subtitle = #meta > 0 and table.concat(meta, " · ") or id,
     harness = t.harness,
@@ -320,7 +395,7 @@ local function format_thread_entry(item)
   }
 end
 
-local function decode_threads_json(out)
+local function decode_threads_json(out, codex_titles)
   if not (type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil) then
     return nil
   end
@@ -330,7 +405,7 @@ local function decode_threads_json(out)
   end
   local threads = {}
   for _, item in ipairs(decoded) do
-    local entry = format_thread_entry(item)
+    local entry = format_thread_entry(item, codex_titles)
     if entry then
       threads[#threads + 1] = entry
     end
@@ -368,7 +443,8 @@ function M.threads_list(cfg, opts)
     return {}, err
   end
 
-  local decoded = decode_threads_json(out)
+  local codex_titles = M.codex_thread_titles()
+  local decoded = decode_threads_json(out, codex_titles)
   if decoded then
     return decoded, nil
   end
@@ -386,18 +462,24 @@ function M.threads_search(cfg, query, opts)
     return {}, "empty search query"
   end
 
-  local use_json = type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil
-  local argv = { cfg.atuin_bin, "threads", "search" }
+  local norm_harness = nil
   if opts.harness and opts.harness ~= "" then
-    local norm, herr = M.normalize_thread_harness(opts.harness)
-    if not norm then
+    local herr
+    norm_harness, herr = M.normalize_thread_harness(opts.harness)
+    if not norm_harness then
       return {}, herr
     end
+  end
+
+  local limit = opts.limit or 25
+  local use_json = type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil
+  local argv = { cfg.atuin_bin, "threads", "search" }
+  if norm_harness then
     argv[#argv + 1] = "--harness"
-    argv[#argv + 1] = norm
+    argv[#argv + 1] = norm_harness
   end
   argv[#argv + 1] = "--limit"
-  argv[#argv + 1] = tostring(opts.limit or 25)
+  argv[#argv + 1] = tostring(limit)
   if use_json then
     argv[#argv + 1] = "--style"
     argv[#argv + 1] = "json"
@@ -408,16 +490,66 @@ function M.threads_search(cfg, query, opts)
   end
 
   local out, err = exec_capture(argv)
-  if not out then
+  local codex_titles, codex_ordered = M.codex_thread_titles()
+
+  local atuin_hits = {}
+  if out then
+    local decoded = decode_threads_json(out, codex_titles)
+    atuin_hits = decoded or parse_threads_plain(out)
+  end
+
+  local seen_ids = {}
+  for _, entry in ipairs(atuin_hits) do
+    seen_ids[entry.id] = true
+    if entry.session_id and entry.session_id ~= "" then
+      seen_ids[entry.session_id] = true
+    end
+  end
+
+  local title_hits = {}
+  if not norm_harness or norm_harness == "codex" then
+    local lower_terms = {}
+    for i, w in ipairs(terms) do
+      lower_terms[i] = w:lower()
+    end
+    for _, item in ipairs(codex_ordered) do
+      if not seen_ids[item.id] then
+        local hay = item.title:lower()
+        local matched = true
+        for _, term in ipairs(lower_terms) do
+          if not hay:find(term, 1, true) then
+            matched = false
+            break
+          end
+        end
+        if matched then
+          seen_ids[item.id] = true
+          title_hits[#title_hits + 1] = {
+            id = item.id,
+            session_id = item.id,
+            summary = item.title,
+            subtitle = "codex · Codex title (" .. item.id:sub(1, 8) .. ")",
+            harness = "codex",
+          }
+        end
+      end
+    end
+  end
+
+  if not out and #title_hits == 0 then
     return {}, err
   end
 
-  local decoded = decode_threads_json(out)
-  if decoded then
-    return decoded, nil
+  local merged = {}
+  for _, entry in ipairs(title_hits) do
+    merged[#merged + 1] = entry
+    if #merged >= limit then return merged, nil end
   end
-
-  return parse_threads_plain(out), nil
+  for _, entry in ipairs(atuin_hits) do
+    merged[#merged + 1] = entry
+    if #merged >= limit then return merged, nil end
+  end
+  return merged, nil
 end
 
 function M.build_handoff_payload(cfg, meta)
@@ -435,6 +567,12 @@ function M.build_handoff_payload(cfg, meta)
       (meta.cwd == home or meta.cwd:sub(1, #home + 1) == home .. "/") then
     lines[#lines + 1] = "home_relative=1"
     lines[#lines + 1] = "relative_cwd=" .. meta.cwd:sub(#home + 2)
+  end
+  if meta.session_label and meta.session_label ~= "" then
+    lines[#lines + 1] = "session_label=" .. tostring(meta.session_label)
+  end
+  if meta.window_label and meta.window_label ~= "" then
+    lines[#lines + 1] = "window_label=" .. tostring(meta.window_label)
   end
   if meta.note and meta.note ~= "" then
     lines[#lines + 1] = "note=" .. tostring(meta.note)
