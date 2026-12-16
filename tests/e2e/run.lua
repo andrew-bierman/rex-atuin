@@ -345,14 +345,34 @@ fake_json_decode = function(text)
   return nil
 end
 reset_ui()
-pick_queue = { "thr-e2e-1" }
+local orig_pick = rex.ui.pick
+local thread_pick_items = nil
+rex.ui.pick = function(spec)
+  if not thread_pick_items then thread_pick_items = spec.items end
+  return orig_pick(spec)
+end
+pick_queue = { "thr-e2e-1", "__same__" }
 local th_run = defined.atuin_threads.run(ctx, {})
+local has_collapsed_title = false
+for _, it in ipairs(thread_pick_items or {}) do
+  if it.id == "thr-e2e-1" and it.title == "first line second line third line" then
+    has_collapsed_title = true
+  end
+end
 check("atuin_threads JSON + multi-line preview collapsed + resume",
   th_run.thread_id == "thr-e2e-1"
-  and last_pick_spec.items[1].title == "first line second line third line"
+  and has_collapsed_title
   and last_split and last_split.layout.options.command[1] == expected_shell
   and last_split.layout.options.command[2] == "-lc"
   and last_split.layout.options.command[3]:find("'threads' 'resume' 'thr-e2e-1'", 1, true))
+
+reset_ui()
+pick_queue = { "thr-e2e-1", "__fork__" }
+local th_fork = defined.atuin_threads.run(ctx, {})
+check("atuin_threads --fork spawns fork resume command",
+  th_fork.thread_id == "thr-e2e-1" and th_fork.fork == true
+  and last_split and last_split.layout.options.command[3]:find("'threads' 'resume' '--fork' 'thr-e2e-1'", 1, true))
+rex.ui.pick = orig_pick
 local has_excl = false
 for _, flag in ipairs(seen_threads_argv or {}) do
   if flag == "--exclude-subagents" then has_excl = true end

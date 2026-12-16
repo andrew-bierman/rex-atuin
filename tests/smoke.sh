@@ -106,6 +106,15 @@ if [ -n "$LUA_BIN" ]; then
         assert(seen[3] == "atuin" and seen[4] == "search")
       else
         assert(seen[1] == "atuin" and seen[2] == "search", "argv must be untouched when ATUIN_SESSION is set")
+        require("rex_atuin.atuin").recent_history(cfg, "/tmp", { global = true, query = "foo bar", limit = 5 })
+        local has_cwd, has_sep, has_foo, has_bar = false, false, false, false
+        for _, v in ipairs(seen) do
+          if v == "--cwd" then has_cwd = true end
+          if v == "--" then has_sep = true end
+          if v == "foo" then has_foo = true end
+          if v == "bar" then has_bar = true end
+        end
+        assert(not has_cwd and has_sep and has_foo and has_bar, "expected global query without --cwd")
       end
     '
   done
@@ -208,6 +217,40 @@ if [ -n "$LUA_BIN" ]; then
     local rb = defined_actions.atuin_runbooks.run(ctx, { name = "fleet-doctor" })
     assert(rb.script == "fleet-doctor")
     assert(last_split.layout.options.exit and last_split.layout.options.exit.on_completion == false)
+
+    -- normalize_thread_harness aliases and validation
+    assert(a.normalize_thread_harness("agy") == "antigravity")
+    assert(a.normalize_thread_harness("claude") == "claude-code")
+    assert(a.normalize_thread_harness("  Codex ") == "codex")
+    assert(a.normalize_thread_harness("bad harness") == nil)
+
+    -- threads_search decodes { session = { ... } } JSON and atuin_threads supports query + harness alias
+    local prev_exec, prev_decode, prev_pick = _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick
+    _G.rex.exec = setmetatable({}, {
+      __call = function(_, argv)
+        if argv[2] == "threads" and argv[3] == "search" then
+          return { ok = true, code = 0, stdout = "search-json", stderr = "" }
+        end
+        return prev_exec(_, argv)
+      end,
+    })
+    _G.rex.json.decode = function(s)
+      if s == "search-json" then
+        return {
+          { session = { atuin_id = "thr-search-1", harness = "codex", message_count = 12, cwd = "/tmp/tiles", preview = "tiling preview" } },
+        }
+      end
+      return prev_decode(s)
+    end
+    local searched = a.threads_search(cfg, "macos tiling", { limit = 5 })
+    assert(#searched == 1 and searched[1].id == "thr-search-1" and searched[1].harness == "codex", "expected search JSON decode")
+    _G.rex.ui.pick = function() return "thr-search-1" end
+    local th_q = defined_actions.atuin_threads.run(ctx, { query = "macos tiling", harness = "agy" })
+    assert(th_q.thread_id == "thr-search-1" and th_q.harness == "antigravity", "expected agy normalized to antigravity")
+    assert(last_split.layout.options.command[1] == expected_shell)
+    assert(last_split.layout.options.command[3]:find("antigravity", 1, true), "expected antigravity in command")
+    assert(last_split.layout.options.command[3]:find("thr-search-1", 1, true), "expected thr-search-1 in command")
+    _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick = prev_exec, prev_decode, prev_pick
 
     print("LUA_UNIT_OK")
   '
