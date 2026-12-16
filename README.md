@@ -124,7 +124,7 @@ All `setup(opts)` keys are optional:
 | `exclude_subagents` | `true` | Exclude subagent entries when listing Atuin history/threads. |
 | `search_rex_titles` | `true` | Match live Rex session and window titles alongside Atuin thread titles (toggleable in `Atuin: Settings`). |
 | `kv_handoff` | `false` | Opt-in legacy KV handoff / `agent-run` actions (`atuin_switch_harness`, `atuin_switch_profile`, `atuin_handoff`). |
-| `keys` | `{}` | Map of action name to keybinding passed to `rex.bind`, e.g. `{ atuin_resume = "ctrl+alt+r" }`. |
+| `keys` | `{}` | Map of action name to keybinding passed to `rex.bind`, e.g. `{ atuin_threads = "ctrl+alt+r" }`. |
 | `harness_order` | `{ "claude", "codex", "opencode", "gemini", "agy" }` | Display order in the `atuin_switch_harness` picker. |
 | `harnesses` | Built-in `claude`, `codex`, `opencode`, `gemini`, `agy` | Map of harness key to `{ label, cmd, subtitle }`; merged with defaults. |
 
@@ -132,8 +132,7 @@ All `setup(opts)` keys are optional:
 
 | Action | Args | Description |
 | --- | --- | --- |
-| `atuin_resume` | `query?`, `id?`, `harness?`, `fork?`, `target?` | **Atuin: Resume** — Open Atuin's native interactive thread picker (`atuin resume`) directly in a new split pane (or jump straight to `id` / `--in` / `--fork` when passed). |
-| `atuin_threads` | `id?`, `target?`, `limit?`, `workspace?`, `harness?`, `query?`, `fork?` | **Atuin: Continue Thread in Agent** — Search (`atuin threads search` + Codex `session_index.jsonl` titles), list (`atuin threads list`), resume, fork (`--fork`), or continue a thread in another agent (`atuin resume --in`, normalizing `agy` → `antigravity`, `claude` → `claude-code`). |
+| `atuin_threads` | `id?`, `target?`, `limit?`, `workspace?`, `harness?`, `query?`, `fork?` | **Atuin: Resume** — Search (`atuin threads search` + Codex `session_index.jsonl` + live Rex session/window titles), list (`atuin threads list`), resume, fork (`--fork`), or continue a thread in another agent (`atuin resume --in`, normalizing `agy` → `antigravity`, `claude` → `claude-code`). |
 | `atuin_replay` | `failed?`, `target?`, `limit?`, `query?`, `global?` | **Atuin: Search History** — Search Atuin shell history (`atuin search`) in this directory or globally across all directories/machines, then run in a split or paste to the prompt. |
 | `atuin_runbooks` | `name?`, `target?` | **Atuin: Scripts** — Pick and run a synced Atuin script (`atuin scripts list` / `atuin scripts run`). |
 | `atuin_settings` | `key?`, `value?`, `reset?` | **Atuin: Settings** — Interactive palette UI (`rex.ui.pick` / `rex.ui.input`) to view and update `target`, `split_direction`, `split_side`, `split_ratio`, `history_limit`, and `exclude_subagents`, or reset to `init.lua` defaults. Persists overrides as JSON in `atuin kv` (`namespace = kv_namespace`, `key = settings/overrides`), updates the live in-memory config immediately (no `rex config reload` needed), and syncs across machines. |

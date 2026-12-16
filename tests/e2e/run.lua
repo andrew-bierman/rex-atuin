@@ -167,9 +167,9 @@ local plugin = require("rex_atuin")
 local live_cfg = plugin.setup({ kv_handoff = true, split_ratio = 0.65, history_limit = 6 })
 local ctx = { session_id = "ses-e2e", block_id = "blk-e2e" }
 
-check("all 8 actions registered",
+check("all 7 actions registered",
   defined.atuin_switch_harness and defined.atuin_switch_profile and defined.atuin_handoff
-  and defined.atuin_resume and defined.atuin_replay and defined.atuin_runbooks
+  and defined.atuin_replay and defined.atuin_runbooks
   and defined.atuin_threads and defined.atuin_settings)
 
 -- 1. atuin_settings: save / live update / cross-machine load / reset / offline / invalid
@@ -322,17 +322,7 @@ check("atuin_runbooks parses bullet/description format and keeps pane open",
   and last_split and last_split.layout.options.exit.on_completion == false)
 intercept_exec = nil
 
--- 6. atuin_resume opens native atuin resume TUI directly (0 picks)
-reset_ui()
-local pick_count_before = 0
-local orig_pick_fn = rex.ui.pick
-rex.ui.pick = function(spec) pick_count_before = pick_count_before + 1; return orig_pick_fn(spec) end
-defined.atuin_resume.run(ctx, {})
-rex.ui.pick = orig_pick_fn
-check("atuin_resume launches native atuin resume TUI without picker",
-  pick_count_before == 0 and last_split and last_split.layout.options.command[3]:find("'resume'", 1, true))
-
--- 7. atuin_threads empty + JSON + multi-line preview + exclude_subagents
+-- 6. atuin_threads empty + JSON + multi-line preview + exclude_subagents
 reset_ui()
 local th_empty = defined.atuin_threads.run(ctx, {})
 check("atuin_threads empty store returns friendly message",

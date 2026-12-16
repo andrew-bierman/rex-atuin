@@ -23,7 +23,7 @@ data = json.load(sys.stdin)
 errors = [d for d in data.get("diagnostics", []) if d.get("severity") == "error"]
 assert not errors, f"rex config check errors: {errors}"
 actions = data.get("actions", [])
-assert len(actions) == 5, f"expected 5 default native actions after idempotent setup, got {len(actions)}"
+assert len(actions) == 4, f"expected 4 default native actions after idempotent setup, got {len(actions)}"
 for a in actions:
     name = a.get("name")
     assert a.get("title"), f"missing title on {a}"

@@ -280,14 +280,8 @@ EOF
     _G.rex.action = function(spec) default_actions[spec.name] = spec end
     require("rex_atuin.actions").define(cfg_default)
     _G.rex.action = orig_action_fn
-    assert(default_actions.atuin_resume and default_actions.atuin_threads and default_actions.atuin_replay and default_actions.atuin_runbooks and default_actions.atuin_settings, "expected 5 native actions")
-    assert(not default_actions.atuin_switch_harness and not default_actions.atuin_switch_profile and not default_actions.atuin_handoff, "expected kv_handoff actions hidden by default")
-    local resume_picks = 0
-    local orig_pick2 = _G.rex.ui.pick
-    _G.rex.ui.pick = function() resume_picks = resume_picks + 1; return nil, "cancelled" end
-    default_actions.atuin_resume.run(ctx, {})
-    _G.rex.ui.pick = orig_pick2
-    assert(resume_picks == 0 and last_split.layout.options.command[3]:find("resume", 1, true), "atuin_resume must launch without picker")
+    assert(default_actions.atuin_threads and default_actions.atuin_replay and default_actions.atuin_runbooks and default_actions.atuin_settings, "expected 4 native actions")
+    assert(not default_actions.atuin_resume and not default_actions.atuin_switch_harness and not default_actions.atuin_switch_profile and not default_actions.atuin_handoff, "expected non-native/kv_handoff actions hidden by default")
 
     -- search_rex_titles: match live Rex window label -> workspace threads when enabled, skip when disabled
     local orig_call2, orig_exec2, orig_decode2, orig_pick3 = _G.rex.call, _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick

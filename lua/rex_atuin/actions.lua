@@ -704,58 +704,6 @@ function M.define(cfg)
   end
 
   rex.action{
-    name = "atuin_resume",
-    title = "Atuin: Resume",
-    category = "Atuin",
-    description = "Open Atuin's native interactive thread picker (atuin resume) in a new split pane.",
-    keywords = "atuin resume threads tui ai agent claude codex agy",
-    args = { query = "string?", id = "string?", harness = "string?", fork = "boolean?", target = "string?" },
-    run = function(ctx, args)
-      sync_settings(cfg)
-      local cwd = pane_cwd(ctx)
-      if args.id and args.id ~= "" then
-        local tid = args.id
-        if tid:sub(1, 1) == "-" then error("invalid thread id", 0) end
-        if args.fork and args.harness then
-          error("cannot combine fork with harness (--in)", 0)
-        end
-        local argv
-        local dest_harness = args.harness
-        if dest_harness and dest_harness ~= "" then
-          local herr
-          dest_harness, herr = atuin.normalize_thread_harness(dest_harness)
-          if not dest_harness then error(herr, 0) end
-          argv = sync_resume_argv(cfg.atuin_bin, dest_harness, tid)
-        elseif args.fork then
-          argv = { cfg.atuin_bin, "threads", "resume", "--fork", tid }
-        else
-          argv = { cfg.atuin_bin, "threads", "resume", tid }
-        end
-        local out = split_or_open(cfg, ctx, args.target, argv, cwd)
-        out.thread_id = tid
-        if dest_harness and dest_harness ~= "" then out.harness = dest_harness end
-        if args.fork then out.fork = true end
-        return out
-      end
-
-      local argv = { cfg.atuin_bin, "resume" }
-      if args.query and args.query ~= "" then
-        local terms = {}
-        for w in tostring(args.query):gmatch("%S+") do
-          terms[#terms + 1] = w
-        end
-        if #terms > 0 then
-          argv[#argv + 1] = "--"
-          for _, w in ipairs(terms) do
-            argv[#argv + 1] = w
-          end
-        end
-      end
-      return split_or_open(cfg, ctx, args.target, argv, cwd)
-    end,
-  }
-
-  rex.action{
     name = "atuin_replay",
     title = "Atuin: Search History",
     category = "Atuin",
@@ -903,9 +851,9 @@ function M.define(cfg)
 
   rex.action{
     name = "atuin_threads",
-    title = "Atuin: Continue Thread in Agent",
+    title = "Atuin: Resume",
     category = "Atuin",
-    description = "Search or pick a thread (including Codex titles) and continue it in another agent (atuin resume --in / --fork).",
+    description = "Search or pick a thread (Atuin, Codex, and Rex titles) in Rex UI and resume, fork, or continue it in another agent.",
     keywords = "atuin resume threads continue fork search ai agent agy codex claude",
     args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?", harness = "string?", query = "string?", fork = "boolean?" },
     run = function(ctx, args)
