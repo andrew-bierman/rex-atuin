@@ -273,6 +273,8 @@ EOF
     _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick = prev_exec, prev_decode, prev_pick
 
     local cfg_default = require("rex_atuin.config").merge({})
+    assert(cfg_default.search_rex_titles == true, "expected search_rex_titles default true")
+    assert(require("rex_atuin.config").validate_setting("search_rex_titles", "false") == false)
     local default_actions = {}
     local orig_action_fn = _G.rex.action
     _G.rex.action = function(spec) default_actions[spec.name] = spec end
@@ -286,6 +288,50 @@ EOF
     default_actions.atuin_resume.run(ctx, {})
     _G.rex.ui.pick = orig_pick2
     assert(resume_picks == 0 and last_split.layout.options.command[3]:find("resume", 1, true), "atuin_resume must launch without picker")
+
+    -- search_rex_titles: match live Rex window label -> workspace threads when enabled, skip when disabled
+    local orig_call2, orig_exec2, orig_decode2, orig_pick3 = _G.rex.call, _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick
+    local orig_session = _G.rex.session
+    _G.rex.call = function(method, args)
+      if method == "session.list" then
+        return { sessions = { { session_id = "ses-1", label = "General" } } }
+      elseif method == "com.superlogical.terminal.process" and args.block_id == "blk-tiles" then
+        return { foreground = { cwd = "/tmp/tiles-repo" } }
+      end
+      return orig_call2(method, args)
+    end
+    _G.rex.session = {
+      new_split = orig_session.new_split,
+      new_window = orig_session.new_window,
+      view = function()
+        return { label = "General", windows = { { window_id = "win-tiles", label = "Tiles · Codex", focused_block_id = "blk-tiles" } } }
+      end,
+    }
+    _G.rex.exec = setmetatable({}, {
+      __call = function(_, argv)
+        if argv[2] == "threads" and argv[3] == "search" then
+          return { ok = true, code = 0, stdout = "empty-search", stderr = "" }
+        elseif argv[2] == "threads" and argv[3] == "list" then
+          return { ok = true, code = 0, stdout = "tiles-list", stderr = "" }
+        end
+        return orig_exec2(argv)
+      end,
+    })
+    _G.rex.json.decode = function(s)
+      if s == "empty-search" then return {} end
+      if s == "tiles-list" then
+        return { { atuin_id = "thr-rex-title", harness = "codex", message_count = 3, cwd = "/tmp/tiles-repo", preview = "rex title match" } }
+      end
+      return orig_decode2(s)
+    end
+    _G.rex.ui.pick = function() return "thr-rex-title" end
+    local res_rex_on = default_actions.atuin_threads.run(ctx, { query = "Tiles Codex", harness = "agy" })
+    assert(res_rex_on.thread_id == "thr-rex-title", "expected Rex window title match when search_rex_titles=true")
+    cfg_default._base.search_rex_titles = false
+    cfg_default.search_rex_titles = false
+    local res_rex_off = default_actions.atuin_threads.run(ctx, { query = "Tiles Codex", harness = "agy" })
+    assert(res_rex_off.message and res_rex_off.message:find("no matching Atuin threads", 1, true), "expected no Rex title match when search_rex_titles=false")
+    _G.rex.call, _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick, _G.rex.session = orig_call2, orig_exec2, orig_decode2, orig_pick3, orig_session
 
     print("LUA_UNIT_OK")
   '

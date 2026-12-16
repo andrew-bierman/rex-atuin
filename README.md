@@ -122,6 +122,7 @@ All `setup(opts)` keys are optional:
 | `history_limit` | `8` | Number of recent directory commands included in saved handoffs. |
 | `kv_namespace` | `"rex-atuin"` | Atuin KV namespace used for handoffs. |
 | `exclude_subagents` | `true` | Exclude subagent entries when listing Atuin history/threads. |
+| `search_rex_titles` | `true` | Match live Rex session and window titles alongside Atuin thread titles (toggleable in `Atuin: Settings`). |
 | `kv_handoff` | `false` | Opt-in legacy KV handoff / `agent-run` actions (`atuin_switch_harness`, `atuin_switch_profile`, `atuin_handoff`). |
 | `keys` | `{}` | Map of action name to keybinding passed to `rex.bind`, e.g. `{ atuin_resume = "ctrl+alt+r" }`. |
 | `harness_order` | `{ "claude", "codex", "opencode", "gemini", "agy" }` | Display order in the `atuin_switch_harness` picker. |
