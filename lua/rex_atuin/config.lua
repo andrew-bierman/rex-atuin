@@ -7,6 +7,7 @@ M.SETTING_KEYS = {
   "split_ratio",
   "history_limit",
   "exclude_subagents",
+  "search_rex_titles",
 }
 
 M.SETTING_SPECS = {
@@ -68,6 +69,16 @@ M.SETTING_SPECS = {
       { id = "false", title = "false", subtitle = "Include subagent threads" },
     },
   },
+  search_rex_titles = {
+    label = "Search Rex Titles",
+    description = "Match Rex session and window titles alongside Atuin thread titles",
+    kind = "enum",
+    icon = "macwindow",
+    choices = {
+      { id = "true", title = "true", subtitle = "Search both Atuin and Rex titles" },
+      { id = "false", title = "false", subtitle = "Search Atuin titles only" },
+    },
+  },
 }
 
 local VALID_TARGETS = { split = true, same_pane = true, new_window = true }
@@ -123,14 +134,14 @@ function M.validate_setting(key, raw)
       return nil, "invalid history_limit: " .. tostring(raw) .. " (expected non-negative integer)"
     end
     return math.floor(n), nil
-  elseif key == "exclude_subagents" then
+  elseif key == "exclude_subagents" or key == "search_rex_titles" then
     if type(raw) == "boolean" then
       return raw, nil
     end
     local v = tostring(raw):lower()
     if v == "true" then return true, nil end
     if v == "false" then return false, nil end
-    return nil, "invalid exclude_subagents: " .. tostring(raw) .. " (expected true or false)"
+    return nil, "invalid " .. key .. ": " .. tostring(raw) .. " (expected true or false)"
   end
   return nil, "unknown setting: " .. tostring(key)
 end
@@ -203,7 +214,9 @@ function M.defaults()
     split_ratio = 0.5, -- 0.0..1.0 (values > 1 like 50 are normalized to 0.5)
     history_limit = 8,
     kv_namespace = "rex-atuin",
+    kv_handoff = false,
     exclude_subagents = true,
+    search_rex_titles = true,
     keys = {}, -- e.g. { atuin_switch_harness = "ctrl+alt+a" }
     harness_order = { "claude", "codex", "opencode", "gemini", "agy" },
     harnesses = copy_table(DEFAULT_HARNESSES),

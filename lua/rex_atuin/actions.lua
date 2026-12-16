@@ -230,7 +230,7 @@ local function current_rex_labels(ctx)
   if not ctx or not ctx.session_id or type(rex) ~= "table" or type(rex.session) ~= "table" or rex.session.view == nil then
     return nil, nil
   end
-  local ok, view = pcall(rex.session.view, ctx.session_id)
+  local ok, view = pcall(rex.session.view, { session_id = ctx.session_id })
   if not ok or type(view) ~= "table" then
     return nil, nil
   end
@@ -352,12 +352,167 @@ local function thread_picker_items(threads, by_id)
   return items
 end
 
+local function collect_rex_windows()
+  if type(rex) ~= "table" or rex.call == nil or type(rex.session) ~= "table" or rex.session.view == nil then
+    return {}
+  end
+  local ok_ls, ls = pcall(rex.call, "session.list", {})
+  if not ok_ls or type(ls) ~= "table" then
+    return {}
+  end
+  local sessions = ls.sessions or ls
+  if type(sessions) ~= "table" then return {} end
+  local out = {}
+  for _, s in ipairs(sessions) do
+    local sid = s.session_id or s.id
+    if sid and sid ~= "" then
+      local ok_v, view = pcall(rex.session.view, { session_id = sid })
+      if ok_v and type(view) == "table" and type(view.windows) == "table" then
+        local slabel = view.label or s.label or ""
+        for _, w in ipairs(view.windows) do
+          local block_id = w.focused_block_id
+          if not block_id and type(w.layers) == "table" then
+            for _, layer in ipairs(w.layers) do
+              if type(layer.blocks) == "table" and layer.blocks[1] then
+                block_id = layer.blocks[1].block_id
+                break
+              end
+            end
+          end
+          out[#out + 1] = {
+            session_id = sid,
+            session_label = slabel,
+            window_id = w.window_id or w.id,
+            window_label = w.label or "",
+            block_id = block_id,
+          }
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function annotate_threads_with_rex(cfg, threads)
+  if not cfg.search_rex_titles or #threads == 0 then
+    return threads
+  end
+  local home = os.getenv("HOME") or ""
+  local windows = collect_rex_windows()
+  if #windows == 0 then return threads end
+  local by_cwd = {}
+  for _, w in ipairs(windows) do
+    if w.window_label ~= "" and not w.window_label:match("^Window [0-9a-f]+$") then
+      local w_cwd = pane_cwd({ session_id = w.session_id, block_id = w.block_id })
+      if w_cwd ~= "" and w_cwd ~= home and not by_cwd[w_cwd] then
+        by_cwd[w_cwd] = w.window_label
+      end
+    end
+  end
+  for _, t in ipairs(threads) do
+    local label = t.cwd and by_cwd[t.cwd] or nil
+    if label and not (t.subtitle or ""):find("Rex: ", 1, true) then
+      t.subtitle = (t.subtitle and t.subtitle ~= "" and (t.subtitle .. " · ") or "") .. "Rex: " .. label
+    end
+  end
+  return threads
+end
+
+local function search_threads_with_rex(cfg, query, limit)
+  local hits, err = atuin.threads_search(cfg, query, { limit = limit })
+  if not cfg.search_rex_titles then
+    return hits, err
+  end
+  local terms = {}
+  for w in tostring(query or ""):gmatch("%S+") do
+    terms[#terms + 1] = w:lower()
+  end
+  if #terms == 0 then
+    return hits, err
+  end
+
+  local home = os.getenv("HOME") or ""
+  local windows = collect_rex_windows()
+  if #windows == 0 then
+    return hits, err
+  end
+
+  local seen = {}
+  for _, t in ipairs(hits) do
+    seen[t.id] = t
+    if t.session_id and t.session_id ~= "" then seen[t.session_id] = t end
+  end
+
+  local rex_hits = {}
+  for _, w in ipairs(windows) do
+    local hay = ((w.session_label or "") .. " " .. (w.window_label or "")):lower()
+    local matched = hay ~= " "
+    for _, term in ipairs(terms) do
+      if not hay:find(term, 1, true) then
+        matched = false
+        break
+      end
+    end
+    if matched then
+      local tag = w.window_label ~= "" and w.window_label or w.session_label
+      local candidates = {}
+      local w_cwd = pane_cwd({ session_id = w.session_id, block_id = w.block_id })
+      if w_cwd ~= "" and w_cwd ~= home then
+        for _, t in ipairs(atuin.threads_list(cfg, { workspace = w_cwd, limit = 10 })) do
+          candidates[#candidates + 1] = t
+        end
+      end
+      local label_words = {}
+      for word in (w.window_label or ""):gmatch("[A-Za-z0-9]+") do
+        if #word >= 3 then
+          label_words[#label_words + 1] = word
+        end
+      end
+      if #label_words > 0 then
+        for _, t in ipairs(atuin.threads_search(cfg, table.concat(label_words, " "), { limit = 5 })) do
+          candidates[#candidates + 1] = t
+        end
+      end
+      for _, t in ipairs(candidates) do
+        local existing = seen[t.id] or (t.session_id and seen[t.session_id])
+        if existing then
+          if tag ~= "" and not (existing.subtitle or ""):find("Rex: ", 1, true) then
+            existing.subtitle = (existing.subtitle and existing.subtitle ~= "" and (existing.subtitle .. " · ") or "") .. "Rex: " .. tag
+          end
+        else
+          if tag ~= "" then
+            t.subtitle = (t.subtitle and t.subtitle ~= "" and (t.subtitle .. " · ") or "") .. "Rex: " .. tag
+          end
+          seen[t.id] = t
+          if t.session_id and t.session_id ~= "" then seen[t.session_id] = t end
+          rex_hits[#rex_hits + 1] = t
+        end
+      end
+    end
+  end
+
+  if #rex_hits == 0 then
+    return hits, err
+  end
+  local merged = {}
+  for _, t in ipairs(rex_hits) do
+    merged[#merged + 1] = t
+    if #merged >= limit then return merged, nil end
+  end
+  for _, t in ipairs(hits) do
+    merged[#merged + 1] = t
+    if #merged >= limit then return merged, nil end
+  end
+  return merged, nil
+end
+
 function M.define(cfg)
-  rex.action{
-    name = "atuin_switch_harness",
-    title = "Atuin: New Agent Pane (KV Handoff)",
-    category = "Atuin",
-    description = "Save pane context to atuin kv and launch a new agent pane (or continue a thread with thread=<id>).",
+  if cfg.kv_handoff then
+    rex.action{
+      name = "atuin_switch_harness",
+      title = "Atuin: New Agent Pane (KV Handoff)",
+      category = "Atuin",
+      description = "Save pane context to atuin kv and launch a new agent pane (or continue a thread with thread=<id>).",
     keywords = "atuin harness agent claude codex opencode gemini agy handoff switch launch",
     args = { harness = "string?", target = "string?", note = "string?", pick = "boolean?", auto = "boolean?", thread = "string?" },
     run = function(ctx, args)
@@ -546,6 +701,59 @@ function M.define(cfg)
       return out
     end,
   }
+  end
+
+  rex.action{
+    name = "atuin_resume",
+    title = "Atuin: Resume",
+    category = "Atuin",
+    description = "Open Atuin's native interactive thread picker (atuin resume) in a new split pane.",
+    keywords = "atuin resume threads tui ai agent claude codex agy",
+    args = { query = "string?", id = "string?", harness = "string?", fork = "boolean?", target = "string?" },
+    run = function(ctx, args)
+      sync_settings(cfg)
+      local cwd = pane_cwd(ctx)
+      if args.id and args.id ~= "" then
+        local tid = args.id
+        if tid:sub(1, 1) == "-" then error("invalid thread id", 0) end
+        if args.fork and args.harness then
+          error("cannot combine fork with harness (--in)", 0)
+        end
+        local argv
+        local dest_harness = args.harness
+        if dest_harness and dest_harness ~= "" then
+          local herr
+          dest_harness, herr = atuin.normalize_thread_harness(dest_harness)
+          if not dest_harness then error(herr, 0) end
+          argv = sync_resume_argv(cfg.atuin_bin, dest_harness, tid)
+        elseif args.fork then
+          argv = { cfg.atuin_bin, "threads", "resume", "--fork", tid }
+        else
+          argv = { cfg.atuin_bin, "threads", "resume", tid }
+        end
+        local out = split_or_open(cfg, ctx, args.target, argv, cwd)
+        out.thread_id = tid
+        if dest_harness and dest_harness ~= "" then out.harness = dest_harness end
+        if args.fork then out.fork = true end
+        return out
+      end
+
+      local argv = { cfg.atuin_bin, "resume" }
+      if args.query and args.query ~= "" then
+        local terms = {}
+        for w in tostring(args.query):gmatch("%S+") do
+          terms[#terms + 1] = w
+        end
+        if #terms > 0 then
+          argv[#argv + 1] = "--"
+          for _, w in ipairs(terms) do
+            argv[#argv + 1] = w
+          end
+        end
+      end
+      return split_or_open(cfg, ctx, args.target, argv, cwd)
+    end,
+  }
 
   rex.action{
     name = "atuin_replay",
@@ -695,9 +903,9 @@ function M.define(cfg)
 
   rex.action{
     name = "atuin_threads",
-    title = "Atuin: Resume Thread",
+    title = "Atuin: Continue Thread in Agent",
     category = "Atuin",
-    description = "Search, list, resume, fork, or continue a thread in another agent (atuin resume / --fork / --in).",
+    description = "Search or pick a thread (including Codex titles) and continue it in another agent (atuin resume --in / --fork).",
     keywords = "atuin resume threads continue fork search ai agent agy codex claude",
     args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?", harness = "string?", query = "string?", fork = "boolean?" },
     run = function(ctx, args)
@@ -710,10 +918,10 @@ function M.define(cfg)
       if not chosen then
         local threads
         if args.query and args.query ~= "" then
-          threads = atuin.threads_search(cfg, args.query, { limit = limit })
+          threads = search_threads_with_rex(cfg, args.query, limit)
           if #threads == 0 then return { message = "no matching Atuin threads for: " .. args.query } end
         else
-          threads = atuin.threads_list(cfg, { limit = limit, workspace = args.workspace })
+          threads = annotate_threads_with_rex(cfg, atuin.threads_list(cfg, { limit = limit, workspace = args.workspace }))
           if #threads == 0 then return { message = "no captured Atuin threads found" } end
         end
         local by_id = {}
@@ -753,7 +961,7 @@ function M.define(cfg)
             if qwhy == "cancelled" or not qwhy then return end
             error(qwhy, 0)
           end
-          local found = atuin.threads_search(cfg, q, { limit = limit })
+          local found = search_threads_with_rex(cfg, q, limit)
           if #found == 0 then return { message = "no matching Atuin threads for: " .. q } end
           by_id = {}
           local swhy

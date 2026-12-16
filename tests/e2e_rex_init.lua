@@ -39,6 +39,7 @@ end
 
 dofile(plugin_root .. "/init.lua").setup({
   atuin_bin = atuin_bin,
+  kv_handoff = true,
   target = "split",
   split_direction = "horizontal",
   split_side = "after",

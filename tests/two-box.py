@@ -72,7 +72,7 @@ def worker(files, token, source_session=None, isolated=False):
             path.write_text(content)
         config = base / "config.lua"
         config.write_text('dofile(' + json.dumps(str(base / "init.lua")) +
-                          ').setup{kv_namespace="rex-sync-test",history_limit=1,atuin_bin=' + json.dumps(str(bridge)) + '}')
+                          ').setup{kv_handoff=true,kv_namespace="rex-sync-test",history_limit=1,atuin_bin=' + json.dumps(str(bridge)) + '}')
         cli = [rex, "--server", endpoint, "--autostart=false", "--timeout=20s"]
 
         def run(*args):

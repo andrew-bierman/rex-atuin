@@ -185,7 +185,7 @@ EOF
       ui = { pick = function() return nil, "cancelled" end },
     }
 
-    local cfg = require("rex_atuin.config").merge({})
+    local cfg = require("rex_atuin.config").merge({ kv_handoff = true })
     local a = require("rex_atuin.atuin")
     local threads = a.threads_list(cfg, 3)
     assert(#threads == 1 and threads[1].id == "thr-json-1", "expected JSON thread")
@@ -272,6 +272,67 @@ EOF
 
     _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick = prev_exec, prev_decode, prev_pick
 
+    local cfg_default = require("rex_atuin.config").merge({})
+    assert(cfg_default.search_rex_titles == true, "expected search_rex_titles default true")
+    assert(require("rex_atuin.config").validate_setting("search_rex_titles", "false") == false)
+    local default_actions = {}
+    local orig_action_fn = _G.rex.action
+    _G.rex.action = function(spec) default_actions[spec.name] = spec end
+    require("rex_atuin.actions").define(cfg_default)
+    _G.rex.action = orig_action_fn
+    assert(default_actions.atuin_resume and default_actions.atuin_threads and default_actions.atuin_replay and default_actions.atuin_runbooks and default_actions.atuin_settings, "expected 5 native actions")
+    assert(not default_actions.atuin_switch_harness and not default_actions.atuin_switch_profile and not default_actions.atuin_handoff, "expected kv_handoff actions hidden by default")
+    local resume_picks = 0
+    local orig_pick2 = _G.rex.ui.pick
+    _G.rex.ui.pick = function() resume_picks = resume_picks + 1; return nil, "cancelled" end
+    default_actions.atuin_resume.run(ctx, {})
+    _G.rex.ui.pick = orig_pick2
+    assert(resume_picks == 0 and last_split.layout.options.command[3]:find("resume", 1, true), "atuin_resume must launch without picker")
+
+    -- search_rex_titles: match live Rex window label -> workspace threads when enabled, skip when disabled
+    local orig_call2, orig_exec2, orig_decode2, orig_pick3 = _G.rex.call, _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick
+    local orig_session = _G.rex.session
+    _G.rex.call = function(method, args)
+      if method == "session.list" then
+        return { sessions = { { session_id = "ses-1", label = "General" } } }
+      elseif method == "com.superlogical.terminal.process" and args.block_id == "blk-tiles" then
+        return { foreground = { cwd = "/tmp/tiles-repo" } }
+      end
+      return orig_call2(method, args)
+    end
+    _G.rex.session = {
+      new_split = orig_session.new_split,
+      new_window = orig_session.new_window,
+      view = function()
+        return { label = "General", windows = { { window_id = "win-tiles", label = "Tiles · Codex", focused_block_id = "blk-tiles" } } }
+      end,
+    }
+    _G.rex.exec = setmetatable({}, {
+      __call = function(_, argv)
+        if argv[2] == "threads" and argv[3] == "search" then
+          return { ok = true, code = 0, stdout = "empty-search", stderr = "" }
+        elseif argv[2] == "threads" and argv[3] == "list" then
+          return { ok = true, code = 0, stdout = "tiles-list", stderr = "" }
+        end
+        return orig_exec2(argv)
+      end,
+    })
+    _G.rex.json.decode = function(s)
+      if s == "empty-search" then return {} end
+      if s == "tiles-list" then
+        return { { atuin_id = "thr-rex-title", harness = "codex", message_count = 3, cwd = "/tmp/tiles-repo", preview = "rex title match" } }
+      end
+      return orig_decode2(s)
+    end
+    _G.rex.ui.pick = function() return "thr-rex-title" end
+    local res_rex_on = default_actions.atuin_threads.run(ctx, { query = "Tiles Codex", harness = "agy" })
+    assert(res_rex_on.thread_id == "thr-rex-title", "expected Rex window title match when search_rex_titles=true")
+    cfg_default._base.search_rex_titles = false
+    cfg_default.search_rex_titles = false
+    local res_rex_off = default_actions.atuin_threads.run(ctx, { query = "Tiles Codex", harness = "agy" })
+    assert(res_rex_off.message and res_rex_off.message:find("no matching Atuin threads", 1, true), "expected no Rex title match when search_rex_titles=false")
+    _G.rex.call, _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick, _G.rex.session = orig_call2, orig_exec2, orig_decode2, orig_pick3, orig_session
+
     print("LUA_UNIT_OK")
   '
 
@@ -312,7 +373,7 @@ EOF
         return pick_next
       end },
     }
-    local cfg = require("rex_atuin.config").merge({})
+    local cfg = require("rex_atuin.config").merge({ kv_handoff = true })
     require("rex_atuin.actions").define(cfg)
     local ctx = { session_id = "s", block_id = "b" }
     local expected_shell = os.getenv("SHELL")
@@ -463,7 +524,7 @@ EOF
 
     local plugin = require("rex_atuin")
     -- Custom init.lua defaults (split_ratio = 0.65)
-    local cfg = plugin.setup({ split_ratio = 0.65, history_limit = 5 })
+    local cfg = plugin.setup({ kv_handoff = true, split_ratio = 0.65, history_limit = 5 })
     assert(defined.atuin_settings ~= nil, "atuin_settings action missing")
     assert(defined.atuin_settings.title == "Atuin: Settings" and defined.atuin_settings.category == "Atuin")
 
@@ -514,7 +575,7 @@ EOF
     assert(last_input_spec.default == "5", "input default should show current history_limit")
 
     -- 4. Fresh setup() on another machine loads saved overrides on top of init.lua defaults
-    local cfg2 = plugin.setup({ split_ratio = 0.65, history_limit = 5 })
+    local cfg2 = plugin.setup({ kv_handoff = true, split_ratio = 0.65, history_limit = 5 })
     assert(cfg2.target == "new_window" and cfg2.split_direction == "vertical" and cfg2.split_side == "before")
     assert(cfg2.split_ratio == 0.35 and cfg2.history_limit == 15 and cfg2.exclude_subagents == false)
 
