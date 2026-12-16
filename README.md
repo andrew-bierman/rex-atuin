@@ -5,9 +5,51 @@ Rex Lua plugin integrating [Atuin](https://github.com/atuinsh/atuin) for coding-
 ## Prerequisites
 
 - [Atuin](https://github.com/atuinsh/atuin) `18.x` with `kv`, `scripts`, and `threads` support
-- [Rex](https://www.superlogical.com/rex) `1.0+`
+- [Rex](https://www.superlogical.com/rex) `1.0+` (API revision `>= 31`; Amber's CLI requires Rex API revision `>= 18`)
 
 ## Install
+
+Install with [Amber](https://github.com/andrew-bierman/amber) (recommended):
+
+```sh
+amber install andrew-bierman/rex-atuin
+```
+
+Add the plugin spec to `~/.config/rex/init.lua` (specify `main = "rex_atuin"` because the Lua module name differs from the repository name):
+
+```lua
+local amber = require("amber")
+
+amber.setup({
+  plugins = {
+    {
+      "andrew-bierman/rex-atuin",
+      main = "rex_atuin",
+      -- version = "^0.2.0",
+      opts = {
+        target = "split", -- "split" | "same_pane" | "new_window"
+        split_direction = "horizontal", -- "horizontal" | "vertical" (or "right"|"left"|"down"|"up")
+        split_side = "after", -- "after" | "before"
+        split_ratio = 0.5,
+        -- Optional keybindings:
+        -- keys = {
+        --   atuin_switch_harness = "ctrl+alt+a",
+        -- },
+      },
+    },
+  },
+})
+```
+
+Validate and reload Rex:
+
+```sh
+rex config check
+rex config reload
+```
+
+<details>
+<summary>Alternative: install.sh</summary>
 
 One command installs the latest release into `~/.config/rex/plugins/rex-atuin`, adds the `setup` block to your `init.lua` (only if it isn't there already), and validates the config:
 
@@ -17,6 +59,8 @@ rex config reload
 ```
 
 Or, from a clone: `bash install.sh`. Re-running it updates the plugin and never duplicates the config block. Pin a version with `REF=v0.1.5 bash install.sh`; use another Rex config directory with `REX_CONFIG_DIR=...`.
+
+</details>
 
 <details>
 <summary>Manual install</summary>
