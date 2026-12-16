@@ -327,6 +327,26 @@ EOF
     assert(res_rex_off.message and res_rex_off.message:find("no matching Atuin threads", 1, true), "expected no Rex title match when search_rex_titles=false")
     _G.rex.call, _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick, _G.rex.session = orig_call2, orig_exec2, orig_decode2, orig_pick3, orig_session
 
+    -- detect_current_pane_thread via program_resume_records puts running thread at items[1]
+    local orig_call3, orig_pick4 = _G.rex.call, _G.rex.ui.pick
+    _G.rex.call = function(method, args)
+      if method == "com.superlogical.terminal.program_resume_records" then
+        return { records = { { program = "codex", uuid = "01a275c7-b4b0-70d1-ac6d-f4e7396979ec" } } }
+      end
+      return orig_call3(method, args)
+    end
+    local first_pick_item = nil
+    local pick_seq = { "01a275c7-b4b0-70d1-ac6d-f4e7396979ec", "antigravity" }
+    _G.rex.ui.pick = function(spec)
+      if not first_pick_item and spec.items then first_pick_item = spec.items[1] end
+      return table.remove(pick_seq, 1)
+    end
+    local cur_res = default_actions.atuin_threads.run(ctx, {})
+    assert(first_pick_item and first_pick_item.id == "01a275c7-b4b0-70d1-ac6d-f4e7396979ec", "expected running pane thread at items[1]")
+    assert(first_pick_item.title == "Explore simple macOS tiling" and first_pick_item.subtitle:find("Current pane", 1, true), "expected Current pane subtitle and Codex title")
+    assert(cur_res.thread_id == "01a275c7-b4b0-70d1-ac6d-f4e7396979ec" and cur_res.harness == "antigravity")
+    _G.rex.call, _G.rex.ui.pick = orig_call3, orig_pick4
+
     print("LUA_UNIT_OK")
   '
 
