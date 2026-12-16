@@ -5,11 +5,11 @@ Rex Lua plugin integrating [Atuin](https://github.com/atuinsh/atuin) for coding-
 ## Prerequisites
 
 - [Atuin](https://github.com/atuinsh/atuin) `18.x` with `kv`, `scripts`, and `threads` support
-- [Rex](https://www.superlogical.com/rex) `1.0+` (API revision `>= 31`; Amber's CLI requires Rex API revision `>= 18`)
+- [Rex](https://www.superlogical.com/rex) `1.0.1+` (API revision `>= 31`; Amber's CLI requires Rex API revision `>= 18`)
 
 ## Install
 
-Install with [Amber](https://github.com/andrew-bierman/amber) (recommended):
+Install with [Amber](https://github.com/rawnly/amber) (recommended):
 
 ```sh
 amber install andrew-bierman/rex-atuin
