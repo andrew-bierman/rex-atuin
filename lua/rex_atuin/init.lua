@@ -4,7 +4,7 @@ local actions = require("rex_atuin.actions")
 
 local M = {}
 
-function M.setup(opts)
+function M.setup(opts, _ctx)
   local cfg = config.merge(opts)
   pcall(function()
     local overrides = atuin.settings_load(cfg)
