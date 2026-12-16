@@ -237,7 +237,7 @@ wait_for_log() {
 }
 
 PASS=0
-TOTAL=16
+TOTAL=17
 pass() {
   PASS=$((PASS + 1))
   printf 'PASS [%d/%d] %s\n' "$PASS" "$TOTAL" "$1"
@@ -356,6 +356,14 @@ pass "missing remote thread syncs before a single cross-harness resume"
 run_action "" "" atuin_threads id=remote-thread harness=agy >/dev/null
 wait_for_log "CONTINUE:antigravity:remote-thread"
 pass "atuin_threads normalizes harness=agy to antigravity"
+
+# 11d. atuin_threads interactive fork
+thf="$(run_action "thr-rex-1,__fork__" "" atuin_threads)"
+thf_blk="$(jq -er '.block_id' <<< "$thf")"
+jq -e '.thread_id == "thr-rex-1" and .fork == true and .mode == "split"' <<< "$thf" >/dev/null
+has_block "$thf_blk"
+wait_for_log "THREAD:--fork|PWD:$repo"
+pass "atuin_threads interactive fork passes --fork"
 
 # 12. atuin_settings interactive reset deletes KV key and restores init.lua defaults
 sr="$(run_action "reset" "" atuin_settings)"

@@ -244,22 +244,28 @@ local function save_handoff(cfg, ctx, cwd, key, harness, note)
 end
 
 local THREAD_HARNESS_CHOICES = {
-  { id = "antigravity", title = "Antigravity (agy)", subtitle = "Continue in Antigravity CLI" },
-  { id = "claude-code", title = "Claude Code", subtitle = "Continue in Claude Code" },
-  { id = "codex", title = "Codex CLI", subtitle = "Continue in OpenAI Codex CLI" },
-  { id = "opencode", title = "OpenCode", subtitle = "Continue in OpenCode" },
-  { id = "pi", title = "Pi", subtitle = "Continue in Pi" },
-  { id = "copilot", title = "Copilot", subtitle = "Continue in GitHub Copilot CLI" },
-  { id = "hermes", title = "Hermes", subtitle = "Continue in Hermes" },
+  { id = "antigravity", title = "Continue in Antigravity (agy)", subtitle = "atuin resume --in antigravity" },
+  { id = "claude-code", title = "Continue in Claude Code", subtitle = "atuin resume --in claude-code" },
+  { id = "codex", title = "Continue in Codex CLI", subtitle = "atuin resume --in codex" },
+  { id = "opencode", title = "Continue in OpenCode", subtitle = "atuin resume --in opencode" },
+  { id = "pi", title = "Continue in Pi", subtitle = "atuin resume --in pi" },
+  { id = "copilot", title = "Continue in Copilot", subtitle = "atuin resume --in copilot" },
+  { id = "hermes", title = "Continue in Hermes", subtitle = "atuin resume --in hermes" },
 }
 
 local function pick_thread_harness(orig_harness, thread_id)
   local items = {
     {
       id = "__same__",
-      title = "Original harness" .. (orig_harness and (" (" .. orig_harness .. ")") or ""),
-      subtitle = "atuin threads resume " .. thread_id,
+      title = "Resume in original agent" .. (orig_harness and (" (" .. orig_harness .. ")") or ""),
+      subtitle = "atuin resume " .. thread_id,
       icon = "play.fill",
+    },
+    {
+      id = "__fork__",
+      title = "Fork in original agent" .. (orig_harness and (" (" .. orig_harness .. ")") or ""),
+      subtitle = "atuin resume --fork " .. thread_id .. " (keeps original untouched)",
+      icon = "arrow.branch",
     },
   }
   for _, h in ipairs(THREAD_HARNESS_CHOICES) do
@@ -273,8 +279,8 @@ local function pick_thread_harness(orig_harness, thread_id)
     end
   end
   local chosen, why = rex.ui.pick{
-    title = "Resume Thread In Harness",
-    placeholder = "Keep original or convert with --in",
+    title = "Resume, Fork, or Continue In...",
+    placeholder = "Resume, fork, or continue with --in",
     items = items,
   }
   if not chosen then
@@ -311,10 +317,10 @@ end
 function M.define(cfg)
   rex.action{
     name = "atuin_switch_harness",
-    title = "Atuin: Switch Coding Harness",
+    title = "Atuin: New Agent Pane (KV Handoff)",
     category = "Atuin",
-    description = "Save recent Atuin history + git context into synced KV and launch another harness in a new pane.",
-    keywords = "atuin harness claude codex opencode gemini agy handoff switch",
+    description = "Save pane context to atuin kv and launch a new agent pane (or continue a thread with thread=<id>).",
+    keywords = "atuin harness agent claude codex opencode gemini agy handoff switch launch",
     args = { harness = "string?", target = "string?", note = "string?", pick = "boolean?", auto = "boolean?", thread = "string?" },
     run = function(ctx, args)
       sync_settings(cfg)
@@ -417,11 +423,11 @@ function M.define(cfg)
 
   rex.action{
     name = "atuin_handoff",
-    title = "Atuin: Save or Resume Cross-Machine Handoff",
+    title = "Atuin: KV Handoff",
     category = "Atuin",
-    description = "Pick a synced Atuin KV handoff to resume here, or save the current pane state.",
-    keywords = "atuin handoff sync kv resume cross machine",
-    args = { key = "string?", save = "boolean?", target = "string?", note = "string?" },
+    description = "Save or open a synced pane context via atuin kv (for thread continuation, use Atuin: Resume Thread).",
+    keywords = "atuin kv handoff sync resume cross machine",
+    args = { key = "string?", save = "boolean?", target = "string?", note = "string?", delete = "boolean?" },
     run = function(ctx, args)
       sync_settings(cfg)
       local cwd = pane_cwd(ctx)
@@ -434,15 +440,28 @@ function M.define(cfg)
       local chosen = args.key
       if not chosen then
         local keys = atuin.kv_list(cfg)
-        local items = {
-          { id = "__save_now__", title = "Save current pane handoff now", subtitle = cwd, icon = "plus" },
-        }
+        local items = {}
+        if not args.delete then
+          items[#items + 1] = { id = "__save_now__", title = "Save current pane handoff now", subtitle = cwd, icon = "plus" }
+        end
         for _, k in ipairs(keys) do
           if k ~= atuin.SETTINGS_KEY then
-            items[#items + 1] = { id = k, title = k, subtitle = "Resume synced Atuin handoff", icon = "arrow.right.circle" }
+            items[#items + 1] = {
+              id = k,
+              title = k,
+              subtitle = args.delete and "Delete synced atuin kv key" or "Open synced Atuin KV handoff",
+              icon = args.delete and "trash" or "arrow.right.circle",
+            }
           end
         end
-        local picked, why = rex.ui.pick{ title = "Atuin Handoffs", placeholder = "Pick handoff or save current", items = items }
+        if args.delete and #items == 0 then
+          return { message = "no Atuin KV handoffs to delete" }
+        end
+        local picked, why = rex.ui.pick{
+          title = args.delete and "Delete Atuin KV Handoff" or "Atuin KV Handoffs",
+          placeholder = args.delete and "Pick handoff key to delete" or "Pick handoff or save current",
+          items = items,
+        }
         if not picked then
           if why == "cancelled" then return end
           error("pick handoff failed: " .. tostring(why), 0)
@@ -453,6 +472,12 @@ function M.define(cfg)
           return { saved = hkey, cwd = cwd }
         end
         chosen = picked
+      end
+
+      if args.delete then
+        local _, derr = atuin.kv_delete(cfg, chosen)
+        if derr then error(derr, 0) end
+        return { deleted = chosen }
       end
 
       local payload, gerr = atuin.kv_get(cfg, chosen)
@@ -486,17 +511,37 @@ function M.define(cfg)
 
   rex.action{
     name = "atuin_replay",
-    title = "Atuin: Replay Command from Repo History",
+    title = "Atuin: Search History",
     category = "Atuin",
-    description = "Search Atuin history scoped to this pane's directory (all or failed only) and replay it.",
-    keywords = "atuin history failed replay command cwd",
-    args = { failed = "boolean?", target = "string?", limit = "integer?" },
+    description = "Search Atuin shell history (atuin search) in this directory or globally, then run or paste.",
+    keywords = "atuin search history failed replay command cwd global",
+    args = { failed = "boolean?", target = "string?", limit = "integer?", query = "string?", global = "boolean?" },
     run = function(ctx, args)
       sync_settings(cfg)
       local cwd = pane_cwd(ctx)
-      local rows = atuin.recent_history(cfg, cwd, { failed_only = args.failed, limit = args.limit or 30 })
-      if #rows == 0 then return { message = "no matching Atuin history in " .. cwd } end
+      local limit = args.limit or 30
+      local rows = atuin.recent_history(cfg, cwd, {
+        failed_only = args.failed,
+        limit = limit,
+        query = args.query,
+        global = args.global,
+      })
+      if #rows == 0 then
+        return {
+          message = (args.query or args.global)
+            and "no matching Atuin history"
+            or ("no matching Atuin history in " .. cwd .. " (pass global=true or query=... to search all history)"),
+        }
+      end
       local items = {}
+      if not args.query and not args.global then
+        items[#items + 1] = {
+          id = "__search__",
+          title = "Search all Atuin history...",
+          subtitle = "atuin search across all directories and machines",
+          icon = "magnifyingglass",
+        }
+      end
       for i, r in ipairs(rows) do
         items[#items + 1] = {
           id = tostring(i),
@@ -506,10 +551,52 @@ function M.define(cfg)
           icon = r.exit == 0 and "terminal" or "exclamationmark.triangle",
         }
       end
-      local idx, why = rex.ui.pick{ title = "Atuin History (" .. cwd .. ")", placeholder = "Filter commands", items = items }
+      local idx, why = rex.ui.pick{
+        title = (args.global or args.query) and "Atuin History (all)" or ("Atuin History (" .. cwd .. ")"),
+        placeholder = "Filter commands or search all",
+        items = items,
+      }
       if not idx then
         if why == "cancelled" then return end
         error(why, 0)
+      end
+      if idx == "__search__" then
+        local q, qwhy = rex.ui.input{
+          title = "Search Atuin History",
+          placeholder = "Keywords (e.g. git rebase, docker)",
+          confirm = "Search",
+        }
+        if not q or q:gsub("^%s+", ""):gsub("%s+$", "") == "" then
+          if qwhy == "cancelled" or not qwhy then return end
+          error(qwhy, 0)
+        end
+        rows = atuin.recent_history(cfg, cwd, {
+          failed_only = args.failed,
+          limit = limit,
+          query = q,
+          global = true,
+        })
+        if #rows == 0 then return { message = "no matching Atuin history for: " .. q } end
+        local search_items = {}
+        for i, r in ipairs(rows) do
+          search_items[#search_items + 1] = {
+            id = tostring(i),
+            title = r.command,
+            subtitle = "exit " .. tostring(r.exit) .. "  ·  " .. tostring(r.duration),
+            detail = tostring(r.time),
+            icon = r.exit == 0 and "terminal" or "exclamationmark.triangle",
+          }
+        end
+        local swhy
+        idx, swhy = rex.ui.pick{
+          title = "Atuin History: " .. q,
+          placeholder = "Pick a command to run or paste",
+          items = search_items,
+        }
+        if not idx then
+          if swhy == "cancelled" then return end
+          error(swhy, 0)
+        end
       end
       local rec = rows[tonumber(idx)]
       local action, awhy = rex.ui.pick{
@@ -538,10 +625,10 @@ function M.define(cfg)
 
   rex.action{
     name = "atuin_runbooks",
-    title = "Atuin: Run Synced Script / Runbook",
+    title = "Atuin: Scripts",
     category = "Atuin",
-    description = "Pick a synced Atuin script/runbook and run it in a new split pane.",
-    keywords = "atuin scripts runbooks fleet",
+    description = "Pick and run a synced Atuin script (atuin scripts run) in a new split pane.",
+    keywords = "atuin scripts runbooks run fleet",
     args = { name = "string?", target = "string?" },
     run = function(ctx, args)
       sync_settings(cfg)
@@ -570,17 +657,18 @@ function M.define(cfg)
 
   rex.action{
     name = "atuin_threads",
-    title = "Atuin: Resume Captured Agent Thread",
+    title = "Atuin: Resume Thread",
     category = "Atuin",
-    description = "Search or pick a captured coding-agent thread from `atuin threads` and resume it (optionally in another harness).",
-    keywords = "atuin threads resume search ai harness agy codex claude",
-    args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?", harness = "string?", query = "string?" },
+    description = "Search, list, resume, fork, or continue a thread in another agent (atuin resume / --fork / --in).",
+    keywords = "atuin resume threads continue fork search ai agent agy codex claude",
+    args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?", harness = "string?", query = "string?", fork = "boolean?" },
     run = function(ctx, args)
       sync_settings(cfg)
       local cwd = pane_cwd(ctx)
       local limit = args.limit or 50
       local chosen = args.id
       local dest_harness = args.harness
+      local do_fork = args.fork == true
       if not chosen then
         local threads
         if args.query and args.query ~= "" then
@@ -588,6 +676,7 @@ function M.define(cfg)
           if #threads == 0 then return { message = "no matching Atuin threads for: " .. args.query } end
         else
           threads = atuin.threads_list(cfg, { limit = limit, workspace = args.workspace })
+          if #threads == 0 then return { message = "no captured Atuin threads found" } end
         end
         local by_id = {}
         local items = {}
@@ -654,25 +743,32 @@ function M.define(cfg)
             error(cwhy, 0)
           end
         end
-        if not dest_harness then
+        if not dest_harness and not do_fork then
           local orig_harness = by_id[chosen] and by_id[chosen].harness or nil
           local picked_harness, hwhy = pick_thread_harness(orig_harness, chosen)
           if not picked_harness then
             if hwhy == "cancelled" then return end
             error(hwhy, 0)
           end
-          if picked_harness ~= "__same__" then
+          if picked_harness == "__fork__" then
+            do_fork = true
+          elseif picked_harness ~= "__same__" then
             dest_harness = picked_harness
           end
         end
       end
       if chosen:sub(1, 1) == "-" then error("invalid thread id", 0) end
+      if do_fork and dest_harness then
+        error("cannot combine fork with harness (--in)", 0)
+      end
       local argv
       if dest_harness then
         local norm_harness, herr = atuin.normalize_thread_harness(dest_harness)
         if not norm_harness then error(herr, 0) end
         dest_harness = norm_harness
         argv = sync_resume_argv(cfg.atuin_bin, dest_harness, chosen)
+      elseif do_fork then
+        argv = { cfg.atuin_bin, "threads", "resume", "--fork", chosen }
       else
         argv = { cfg.atuin_bin, "threads", "resume", chosen }
       end
@@ -680,6 +776,9 @@ function M.define(cfg)
       out.thread_id = chosen
       if dest_harness then
         out.harness = dest_harness
+      end
+      if do_fork then
+        out.fork = true
       end
       return out
     end,

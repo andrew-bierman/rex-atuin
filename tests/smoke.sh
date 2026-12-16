@@ -106,6 +106,15 @@ if [ -n "$LUA_BIN" ]; then
         assert(seen[3] == "atuin" and seen[4] == "search")
       else
         assert(seen[1] == "atuin" and seen[2] == "search", "argv must be untouched when ATUIN_SESSION is set")
+        require("rex_atuin.atuin").recent_history(cfg, "/tmp", { global = true, query = "foo bar", limit = 5 })
+        local has_cwd, has_sep, has_foo, has_bar = false, false, false, false
+        for _, v in ipairs(seen) do
+          if v == "--cwd" then has_cwd = true end
+          if v == "--" then has_sep = true end
+          if v == "foo" then has_foo = true end
+          if v == "bar" then has_bar = true end
+        end
+        assert(not has_cwd and has_sep and has_foo and has_bar, "expected global query without --cwd")
       end
     '
   done

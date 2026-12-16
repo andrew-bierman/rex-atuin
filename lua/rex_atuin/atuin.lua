@@ -129,7 +129,7 @@ function M.recent_history(cfg, cwd, opts)
       math.random(0, 0x7fffffff), math.random(0, 0x7fffffff), math.random(0, 0x7fffffff), math.random(0, 0x7fffffff)),
       bin, "search" }
   end
-  if cwd and cwd ~= "" then
+  if not opts.global and cwd and cwd ~= "" then
     argv[#argv + 1] = "--cwd"
     argv[#argv + 1] = cwd
   end
@@ -141,6 +141,18 @@ function M.recent_history(cfg, cwd, opts)
   argv[#argv + 1] = tostring(opts.limit or cfg.history_limit or 8)
   argv[#argv + 1] = "--format"
   argv[#argv + 1] = "{exit}\t{time}\t{duration}\t{command}"
+  if opts.query and opts.query ~= "" then
+    local terms = {}
+    for w in tostring(opts.query):gmatch("%S+") do
+      terms[#terms + 1] = w
+    end
+    if #terms > 0 then
+      argv[#argv + 1] = "--"
+      for _, w in ipairs(terms) do
+        argv[#argv + 1] = w
+      end
+    end
+  end
 
   local out, err = exec_capture(argv)
   if not out then
