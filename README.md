@@ -5,7 +5,7 @@ Rex Lua plugin integrating [Atuin](https://github.com/atuinsh/atuin) for coding-
 ## Prerequisites
 
 - [Atuin](https://github.com/atuinsh/atuin) `18.x` with `kv`, `scripts`, and `threads` support
-- [Rex](https://www.superlogical.com/rex) `1.0.1+` (API revision `>= 31`; Amber's CLI requires Rex API revision `>= 18`)
+- [Rex](https://www.superlogical.com/rex) `1.0.1` or later
 
 ## Install
 
@@ -25,7 +25,7 @@ amber.setup({
     {
       "andrew-bierman/rex-atuin",
       main = "rex_atuin",
-      -- version = "^0.2.0",
+      -- version = "^0.3.0",
       opts = {
         target = "split", -- "split" | "same_pane" | "new_window"
         split_direction = "horizontal", -- "horizontal" | "vertical" (or "right"|"left"|"down"|"up")
@@ -40,6 +40,8 @@ amber.setup({
   },
 })
 ```
+
+If you installed Amber with Homebrew, replace the `dofile` path with the path printed by `brew info amber-rex` (for example `/opt/homebrew/opt/amber-rex/libexec/amber.lua`). If your `init.lua` already loads `amber` earlier, omit the `local amber = ...` line.
 
 Validate and reload Rex:
 
