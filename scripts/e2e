@@ -36,4 +36,8 @@ print(f"AMBER_COMPAT_E2E_OK ({len(actions)} actions verified)")
 '
 
 bash tests/e2e_rex.sh
-python3 -I tests/sync-ci.py
+if command -v atuin-server >/dev/null 2>&1 || [ -n "${CI:-}" ]; then
+  python3 -I tests/sync-ci.py
+else
+  echo "SKIP: tests/sync-ci.py (atuin-server not installed locally)"
+fi
