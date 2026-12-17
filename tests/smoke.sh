@@ -194,8 +194,19 @@ EOF
     require("rex_atuin.actions").define(cfg)
     local ctx = { session_id = "ses-1", block_id = "blk-1" }
 
-    local expected_shell = os.getenv("SHELL")
-    if not expected_shell or expected_shell == "" then expected_shell = "/bin/zsh" end
+    local function expected_shell_path()
+      local s = os.getenv("SHELL")
+      if s and s ~= "" then
+        local f = io.open(s, "r")
+        if f then f:close(); return s end
+      end
+      for _, c in ipairs({ "/bin/bash", "/usr/bin/bash", "/bin/zsh", "/usr/bin/zsh", "/bin/sh" }) do
+        local f = io.open(c, "r")
+        if f then f:close(); return c end
+      end
+      return "/bin/sh"
+    end
+    local expected_shell = expected_shell_path()
 
     local sw = defined_actions.atuin_switch_harness.run(ctx, { harness = "codex", note = "hi" })
     assert(sw.harness == "codex" and sw.handoff_key == "handoff/demo")
@@ -211,6 +222,10 @@ EOF
     assert(last_split.layout.options.command[1] == expected_shell)
     assert(last_split.layout.options.command[2] == "-lc")
     assert(last_split.layout.options.command[3] == "exec '\''codex'\''")
+
+    -- target=new_window without ctx.session_id fails with actionable -s / REX_SESSION guidance
+    local ok_no_ses, err_no_ses = pcall(defined_actions.atuin_switch_harness.run, {}, { harness = "codex", target = "new_window" })
+    assert(not ok_no_ses and tostring(err_no_ses):find("pass -s <session> or set REX_SESSION", 1, true), "expected clear -s / REX_SESSION error when ctx.session_id is absent")
 
     local saved = defined_actions.atuin_handoff.run(ctx, { save = true, key = "test/smoke", note = "smoke" })
     assert(saved.saved == "test/smoke")
@@ -390,8 +405,19 @@ EOF
     local cfg = require("rex_atuin.config").merge({ kv_handoff = true })
     require("rex_atuin.actions").define(cfg)
     local ctx = { session_id = "s", block_id = "b" }
-    local expected_shell = os.getenv("SHELL")
-    if not expected_shell or expected_shell == "" then expected_shell = "/bin/zsh" end
+    local function expected_shell_path()
+      local s = os.getenv("SHELL")
+      if s and s ~= "" then
+        local f = io.open(s, "r")
+        if f then f:close(); return s end
+      end
+      for _, c in ipairs({ "/bin/bash", "/usr/bin/bash", "/bin/zsh", "/usr/bin/zsh", "/bin/sh" }) do
+        local f = io.open(c, "r")
+        if f then f:close(); return c end
+      end
+      return "/bin/sh"
+    end
+    local expected_shell = expected_shell_path()
 
     -- interactive default (no harness, no auto): shows picker with __profile__ first + all harnesses
     pick_calls, pick_next = 0, "__profile__"

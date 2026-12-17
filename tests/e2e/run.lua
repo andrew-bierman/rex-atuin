@@ -222,8 +222,19 @@ end
 reset_ui()
 pick_queue = { "__profile__" }
 local sw1 = defined.atuin_switch_harness.run(ctx, { note = "e2e-note" })
-local expected_shell = os.getenv("SHELL")
-if not expected_shell or expected_shell == "" then expected_shell = "/bin/zsh" end
+local function expected_shell_path()
+  local s = os.getenv("SHELL")
+  if s and s ~= "" then
+    local f = io.open(s, "r")
+    if f then f:close(); return s end
+  end
+  for _, c in ipairs({ "/bin/bash", "/usr/bin/bash", "/bin/zsh", "/usr/bin/zsh", "/bin/sh" }) do
+    local f = io.open(c, "r")
+    if f then f:close(); return c end
+  end
+  return "/bin/sh"
+end
+local expected_shell = expected_shell_path()
 check("atuin_switch_harness picker includes __profile__ and launches active agent-run profile head",
   last_pick_spec and last_pick_spec.items[1] and last_pick_spec.items[1].id == "__profile__"
   and sw1.harness == "agy" and sw1.profile == "default" and sw1.model == "claude-sonnet-5-5-medium"

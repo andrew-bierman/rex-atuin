@@ -86,14 +86,34 @@ local function format_same_pane_cmd(argv, env_map)
   return table.concat(parts, "; ")
 end
 
+local function file_exists(path)
+  if type(path) ~= "string" or path == "" then return false end
+  local f = io.open(path, "r")
+  if f then
+    f:close()
+    return true
+  end
+  return false
+end
+
+local function resolve_shell()
+  local env_shell = os.getenv("SHELL")
+  if file_exists(env_shell) then
+    return env_shell
+  end
+  for _, candidate in ipairs({ "/bin/bash", "/usr/bin/bash", "/bin/zsh", "/usr/bin/zsh", "/bin/sh" }) do
+    if file_exists(candidate) then
+      return candidate
+    end
+  end
+  return "/bin/sh"
+end
+
 local function build_block_options(argv, cwd, opts)
   local block_opts = { cwd = cwd }
   if argv and #argv > 0 then
     if not (opts and opts.raw_argv == true) and argv[2] ~= "-lc" then
-      local shell = os.getenv("SHELL")
-      if not shell or shell == "" then
-        shell = "/bin/zsh"
-      end
+      local shell = resolve_shell()
       block_opts.command = { shell, "-lc", "exec " .. atuin.join_argv(argv) }
     else
       block_opts.command = argv
@@ -133,8 +153,8 @@ local function split_or_open(cfg, ctx, target, argv, cwd, opts)
 
   local block_opts = build_block_options(argv, cwd, opts)
   if mode == "new_window" then
-    if not ctx or not ctx.session_id then
-      error("new_window requires an active session", 0)
+    if not ctx or not ctx.session_id or ctx.session_id == "" then
+      error("new_window requires an active session (pass -s <session> or set REX_SESSION)", 0)
     end
     local win, err = rex.session.new_window{
       session_id = ctx.session_id,
@@ -149,7 +169,7 @@ local function split_or_open(cfg, ctx, target, argv, cwd, opts)
 
   -- Default: same window, new split pane beside the active pane.
   if not ctx or not ctx.session_id or not ctx.block_id then
-    error("split requires an active session and block (pass target=new_window if outside a pane)", 0)
+    error("split requires an active session and block (pass -s <session> target=new_window if outside a pane)", 0)
   end
   local dir, side, ratio = normalize_split(cfg)
   local split, err = rex.session.new_split{
@@ -813,7 +833,7 @@ function M.define(cfg)
         if err then error(err, 0) end
         return { pasted = rec.command }
       end
-      return split_or_open(cfg, ctx, args.target or "split", { os.getenv("SHELL") or "/bin/zsh", "-lc", rec.command }, cwd, { keep_open = true })
+      return split_or_open(cfg, ctx, args.target or "split", { resolve_shell(), "-lc", rec.command }, cwd, { keep_open = true })
     end,
   }
 
