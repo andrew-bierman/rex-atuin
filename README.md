@@ -1,13 +1,12 @@
 # rex-atuin
 
-Rex Lua plugin integrating [Atuin](https://github.com/atuinsh/atuin) for coding-harness switching, cross-machine handoffs, repo-scoped history replay, synced runbooks, and captured agent thread resumption.
+Switch a coding session to another agent, or pick it up on another machine, without losing your place. `rex-atuin` uses [Atuin](https://github.com/atuinsh/atuin)'s synced KV, scripts and threads to save a handoff (directory, branch, recent commands and a note), replay this repo's failed commands, run synced runbooks, and resume a captured agent thread in a different harness such as Codex.
 
-## Prerequisites
-
-- [Atuin](https://github.com/atuinsh/atuin) `18.x` with `kv`, `scripts`, and `threads` support
-- [Rex](https://www.superlogical.com/rex) `1.0.1` or later
+![e2e run (demo data)](docs/e2e.png)
 
 ## Install
+
+Needs [Atuin](https://github.com/atuinsh/atuin) `18.x` (with `kv`, `scripts`, and `threads`) and Rex `1.0.1+`.
 
 Install with [Amber](https://github.com/rawnly/amber) (recommended):
 
@@ -15,7 +14,7 @@ Install with [Amber](https://github.com/rawnly/amber) (recommended):
 amber install andrew-bierman/rex-atuin
 ```
 
-Add the plugin spec to `~/.config/rex/init.lua` (specify `main = "rex_atuin"` because the Lua module name differs from the repository name):
+Add the plugin spec to `~/.config/rex/init.lua` (`main = "rex_atuin"` is required):
 
 ```lua
 local amber = dofile(os.getenv("HOME") .. "/.local/share/rex/amber/amber.lua")
@@ -46,54 +45,18 @@ If you installed Amber with Homebrew, replace the `dofile` path with the path pr
 Validate and reload Rex:
 
 ```sh
-rex config check
-rex config reload
+rex config check && rex config reload
 ```
 
 <details>
-<summary>Alternative: install.sh</summary>
-
-One command installs the latest release into `~/.config/rex/plugins/rex-atuin`, adds the `setup` block to your `init.lua` (only if it isn't there already), and validates the config:
+<summary>Alternative: install.sh or manual install</summary>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/andrew-bierman/rex-atuin/main/install.sh | bash
 rex config reload
 ```
 
-Or, from a clone: `bash install.sh`. Re-running it updates the plugin and never duplicates the config block. Pin a version with `REF=v0.1.5 bash install.sh`; use another Rex config directory with `REX_CONFIG_DIR=...`.
-
-</details>
-
-<details>
-<summary>Manual install</summary>
-
-1. Clone into Rex's plugin directory:
-
-   ```sh
-   git clone https://github.com/andrew-bierman/rex-atuin ~/.config/rex/plugins/rex-atuin
-   ```
-
-2. Load it from `~/.config/rex/init.lua`:
-
-   ```lua
-   require("plugins.rex-atuin").setup({
-     target = "split", -- "split" | "same_pane" | "new_window"
-     split_direction = "horizontal", -- "horizontal" | "vertical" (or "right"|"left"|"down"|"up")
-     split_side = "after", -- "after" | "before"
-     split_ratio = 0.5,
-     -- Optional keybindings:
-     -- keys = {
-     --   atuin_switch_harness = "ctrl+alt+a",
-     -- },
-   })
-   ```
-
-3. Validate and reload Rex:
-
-   ```sh
-   rex config check
-   rex config reload
-   ```
+Or clone to `~/.config/rex/plugins/rex-atuin` and call `require("plugins.rex-atuin").setup({...})` in `~/.config/rex/init.lua`.
 
 </details>
 
@@ -102,13 +65,17 @@ Or, from a clone: `bash install.sh`. Re-running it updates the plugin and never 
 Run an action from the Rex command palette (category "Atuin") or with `rex do`:
 
 ```sh
-rex do atuin_switch_harness        # hand off to the next available harness
-rex do atuin_handoff save=true     # save this pane's context to synced KV
-rex do atuin_replay failed=true    # browse this directory's failed commands
-rex do atuin_settings              # view/update synced settings live (no reload)
+rex do atuin_threads limit=15                   # search & resume captured agent threads
+rex do atuin_replay failed=true                # browse this directory's failed commands
+rex do atuin_runbooks name=deploy-staging      # run a synced Atuin script
+rex do atuin_settings                          # view/update synced settings live (no reload)
 ```
 
-See [Actions](#actions) for all seven.
+### Continue a conversation on a different machine
+
+Run `atuin sync` on the source after capture and again on the destination. Both clients need the same account and encryption key, with thread capture enabled. The plugin maps paths below your home to the equivalent checkout below the receiving home (it does not copy files).
+
+To import a captured Antigravity conversation into a new Codex session, run `rex do atuin_threads id=THREAD_ID harness=codex` from the resumed checkout (this uses Atuin 18.26's `threads resume --in codex`; omitting `harness=` keeps the native thread).
 
 ## Configuration
 
@@ -124,9 +91,9 @@ All `setup(opts)` keys are optional:
 | `history_limit` | `8` | Number of recent directory commands included in saved handoffs. |
 | `kv_namespace` | `"rex-atuin"` | Atuin KV namespace used for handoffs. |
 | `exclude_subagents` | `true` | Exclude subagent entries when listing Atuin history/threads. |
-| `search_rex_titles` | `true` | Match live Rex session and window titles alongside Atuin thread titles (toggleable in `Atuin: Settings`). |
-| `kv_handoff` | `false` | Opt-in legacy KV handoff / `agent-run` actions (`atuin_switch_harness`, `atuin_switch_profile`, `atuin_handoff`). |
-| `keys` | `{}` | Map of action name to keybinding passed to `rex.bind`, e.g. `{ atuin_threads = "ctrl+alt+r" }`. |
+| `search_rex_titles` | `true` | Match live Rex session and window titles alongside Atuin thread titles. |
+| `kv_handoff` | `false` | Opt-in legacy KV handoff / `agent-run` actions. |
+| `keys` | `{}` | Map of action name to keybinding passed to `rex.bind`. |
 | `harness_order` | `{ "claude", "codex", "opencode", "gemini", "agy" }` | Display order in the `atuin_switch_harness` picker. |
 | `harnesses` | Built-in `claude`, `codex`, `opencode`, `gemini`, `agy` | Map of harness key to `{ label, cmd, subtitle }`; merged with defaults. |
 
@@ -134,69 +101,18 @@ All `setup(opts)` keys are optional:
 
 | Action | Args | Description |
 | --- | --- | --- |
-| `atuin_threads` | `id?`, `target?`, `limit?`, `workspace?`, `harness?`, `query?`, `fork?` | **Atuin: Resume** — Search (`atuin threads search` + Codex `session_index.jsonl` + live Rex session/window titles), list (`atuin threads list`), resume, fork (`--fork`), or continue a thread in another agent (`atuin resume --in`, normalizing `agy` → `antigravity`, `claude` → `claude-code`). |
-| `atuin_replay` | `failed?`, `target?`, `limit?`, `query?`, `global?` | **Atuin: Search History** — Search Atuin shell history (`atuin search`) in this directory or globally across all directories/machines, then run in a split or paste to the prompt. |
-| `atuin_runbooks` | `name?`, `target?` | **Atuin: Scripts** — Pick and run a synced Atuin script (`atuin scripts list` / `atuin scripts run`). |
-| `atuin_settings` | `key?`, `value?`, `reset?` | **Atuin: Settings** — Interactive palette UI (`rex.ui.pick` / `rex.ui.input`) to view and update `target`, `split_direction`, `split_side`, `split_ratio`, `history_limit`, and `exclude_subagents`, or reset to `init.lua` defaults. Persists overrides as JSON in `atuin kv` (`namespace = kv_namespace`, `key = settings/overrides`), updates the live in-memory config immediately (no `rex config reload` needed), and syncs across machines. |
+| `atuin_threads` | `id?`, `target?`, `limit?`, `workspace?`, `harness?`, `query?`, `fork?` | Search (`atuin threads search` + Codex `session_index.jsonl` + live Rex session/window titles), resume, fork (`--fork`), or continue a thread in another agent (`atuin resume --in`). |
+| `atuin_replay` | `failed?`, `target?`, `limit?`, `query?`, `global?` | Search Atuin shell history (`atuin search`) in this directory or globally, then run in a split or paste to the prompt. |
+| `atuin_runbooks` | `name?`, `target?` | Pick and run a synced Atuin script (`atuin scripts list` / `atuin scripts run`). |
+| `atuin_settings` | `key?`, `value?`, `reset?` | Interactive palette UI to view/update settings in `atuin kv` live without `rex config reload`. |
 
-Optional legacy actions (enabled when `kv_handoff = true` in `setup(opts)`): `atuin_switch_harness`, `atuin_switch_profile`, `atuin_handoff`.
+Optional legacy actions (enabled when `kv_handoff = true`): `atuin_switch_harness`, `atuin_switch_profile`, `atuin_handoff`.
 
-Examples via `rex do`:
+## Docs
 
-```sh
-rex do atuin_switch_harness harness=codex note="investigate failing CI"
-rex do atuin_handoff save=true key=handoff/my-repo
-rex do atuin_handoff key=handoff/my-repo target=new_window
-rex do atuin_replay failed=true limit=20
-rex do atuin_replay global=true query="git rebase"
-rex do atuin_runbooks name=deploy-staging
-rex do atuin_threads limit=15
-rex do atuin_threads query="macos tiling" harness=agy
-rex do atuin_threads id=THREAD_ID fork=true
-rex do atuin_threads id=THREAD_ID harness=codex
-rex do atuin_settings key=split_direction value=vertical
-rex do atuin_settings reset=true
-```
-
-## Limitations
-
-- `atuin_switch_profile` and the profile-driven default of `atuin_switch_harness` need an agent-run profile set (see the action table); both degrade to the picker without one.
-- `atuin_handoff` and `atuin_switch_harness` write to your **synced** Atuin KV: the harness, working directory, git branch, Rex session/block IDs, your optional note, and the last `history_limit` shell commands run in that directory. Commands can contain secrets, so lower `history_limit` (or set it to `0`) if that is a concern, and delete a handoff with `atuin kv delete --namespace rex-atuin <key>` (default key: `handoff/<directory-name>`).
-- `atuin_handoff`, `atuin_runbooks`, and `atuin_threads` require an Atuin `18.x` binary with `kv`, `scripts`, and `threads` subcommands available on `PATH` (or configured via `atuin_bin`).
-- `split` and `same_pane` targets require an active Rex session and block; when invoking from outside a pane, pass `-s <session> target=new_window` (or set `REX_SESSION`).
-- `rex.ui.pick` requires a connected Rex client that supports interactive prompts.
-
-## Development & Tests
-
-```sh
-bash tests/smoke.sh     # rex config check + Lua unit checks against a fake atuin
-bash tests/e2e.sh       # real atuin 18.x on Linux in Docker (all 7 actions + edge cases, no network, throwaway HOME)
-bash tests/e2e_rex.sh   # isolated disposable real Rex server on macOS (all 7 actions end-to-end)
-```
-
-![e2e run (demo data)](docs/e2e.png)
-
-The e2e run never touches your host's Atuin data. Rex itself is macOS-only, so it covers the Atuin layer (history, KV, scripts), not `rex do`.
-
-## Related projects
-
-Other Rex plugins:
-
-- [rex-markdown](https://github.com/andrew-bierman/rex-markdown): show a Markdown file in a split beside your terminal with live reload.
-- [rex-ledger](https://github.com/andrew-bierman/rex-ledger): an activity ledger of the commands run in each pane.
-- [rex-composer](https://github.com/andrew-bierman/rex-composer): a multi-line command composer in a split.
-- [rex-blocks](https://github.com/andrew-bierman/rex-blocks): keyboard-driven command blocks over ledger data.
+- Known limits: [docs/LIMITATIONS.md](docs/LIMITATIONS.md)
+- Tests and cross-machine sync drill: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE). Forks are welcome; derivative works must remain open source under the same license.
-
-## Continue a conversation on a different machine
-
-Run `atuin sync` on the source after capture and again on the destination. Both clients need the same account and encryption key, with thread capture enabled. Use `atuin_handoff` to save a note and working directory. Resume that key on the other box. The plugin maps paths below your home to the equivalent checkout below the receiving home. It does not copy files.
-
-To import a captured Antigravity conversation into a new Codex session, run `rex do atuin_threads id=THREAD_ID harness=codex` from the resumed checkout. This uses Atuin 18.26's `threads resume --in codex`. Omitting the harness keeps the native thread. A KV handoff alone carries recent shell commands and metadata, not a conversation.
-
-Run `scripts/e2e` with Rex 1.0.1, Atuin and atuin-server 18.26.0, Python 3.9+, Bash, Git and jq. The encrypted transfer uses a loopback server, two account homes and two private Rex servers. The test checks the converted Codex transcript and intercepts the final CLI invocation before any model runs.
-
-For an opt-in production sync drill run `python3 -I tests/two-box.py SSH_HOST` with a trusted SSH peer and both Atuin daemons running. It streams the checkout's Lua files and test worker to the peer. It creates a synthetic Antigravity thread and history marker in the synced account, deletes its temporary KV key on success, and never prints account data. The thread and marker remain searchable.
+GPL-3.0-or-later. See [LICENSE](LICENSE).
