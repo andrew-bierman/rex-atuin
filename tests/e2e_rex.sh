@@ -134,16 +134,21 @@ case "\${1:-}" in
     ;;
   resume)
     shift
+    if [[ "\${1:-}" == --print ]]; then
+      # Atuin: Resume asks for the command. Atuin's own cds to the chat's LAST folder.
+      printf 'cd -- /nonexistent/last && codex resume %s\n' "\${@: -1}"
+      exit 0
+    fi
     printf 'RESUME:%s|PWD:%s\n' "\$*" "\$PWD" >> "\$LAUNCH_LOG"
     exec sleep 60
     ;;
   threads)
     case "\${2:-}" in
       list)
-        printf '[{"atuin_id":"thr-rex-1","harness":"codex","message_count":5,"cwd":"%s","preview":"line one\\nline two"}]\n' "$repo"
+        printf '[{"atuin_id":"thr-rex-1","session_id":"thr-rex-1","harness":"codex","message_count":5,"cwd":"%s","preview":"line one\\\\nline two"}]\n' "$repo"
         ;;
       search)
-        printf '[{"session":{"atuin_id":"thr-search-1","harness":"codex","message_count":9,"cwd":"%s","preview":"macos tiling search hit"}}]\n' "$repo"
+        printf '[{"session":{"atuin_id":"thr-search-1","session_id":"thr-search-1","harness":"codex","message_count":9,"cwd":"%s","preview":"macos tiling search hit"}}]\n' "$repo"
         ;;
       show)
         exit 1
@@ -198,6 +203,12 @@ export REX_ATUIN_BIN="$HOME/bin/atuin"
 
 session_id=""
 cleanup() {
+  local rc=$?
+  # On failure, show what the pickers were offered and chose.
+  if [[ $rc -ne 0 && -f "$base/ui.log" ]]; then
+    echo "--- ui.log" >&2
+    tail -n 60 "$base/ui.log" >&2
+  fi
   if [[ -n "$session_id" ]]; then
     rex session kill "$session_id" >/dev/null 2>&1 || true
   fi
@@ -342,8 +353,8 @@ th="$(run_action "thr-rex-1,__same__" "" atuin_threads)"
 th_blk="$(jq -er '.block_id' <<< "$th")"
 jq -e '.thread_id == "thr-rex-1" and .mode == "split"' <<< "$th" >/dev/null
 has_block "$th_blk"
-wait_for_log "THREAD:thr-rex-1|PWD:$repo"
-pass "atuin_threads resumes thread in real Rex split"
+wait_for_log "HARNESS:codex|ARGS:resume thr-rex-1|PWD:$repo"
+pass "atuin_threads resumes the chat's own agent in its start folder in a real Rex split"
 
 # 11b. atuin_threads interactive search + destination harness picker
 ths="$(run_action "__search__,thr-search-1,antigravity" "tiling" atuin_threads)"

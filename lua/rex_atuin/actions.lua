@@ -868,6 +868,10 @@ end
           local link = by_chat[direct]
           r = link and { session_id = link.chat_id, atuin_id = link.chat_id, harness = link.harness } or nil
         end
+        if not r and (args.harness or args.fork) then
+          -- A handoff can arrive before the chat syncs here; --in syncs first in the new pane.
+          r = { session_id = direct, atuin_id = direct }
+        end
         if not r then return { message = "no chat with ID " .. direct } end
         chosen_row = attach(r)
       end
