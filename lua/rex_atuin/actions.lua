@@ -1,5 +1,7 @@
 local atuin = require("rex_atuin.atuin")
 local config = require("rex_atuin.config")
+local chats = require("rex_atuin.chats")
+local links = require("rex_atuin.links")
 
 local M = {}
 
@@ -358,174 +360,6 @@ exec "$1" threads resume --in "$2" "$3"
 ]=], "rex-atuin", atuin_bin, dest_harness, thread_id }
 end
 
-local function thread_picker_items(threads, by_id)
-  local items = {}
-  for _, t in ipairs(threads) do
-    if by_id then by_id[t.id] = t end
-    items[#items + 1] = {
-      id = t.id,
-      title = t.summary,
-      subtitle = t.subtitle or t.id,
-      icon = "bubble.left.and.bubble.right",
-    }
-  end
-  return items
-end
-
-local function collect_rex_windows()
-  if type(rex) ~= "table" or rex.call == nil or type(rex.session) ~= "table" or rex.session.view == nil then
-    return {}
-  end
-  local ok_ls, ls = pcall(rex.call, "session.list", {})
-  if not ok_ls or type(ls) ~= "table" then
-    return {}
-  end
-  local sessions = ls.sessions or ls
-  if type(sessions) ~= "table" then return {} end
-  local out = {}
-  for _, s in ipairs(sessions) do
-    local sid = s.session_id or s.id
-    if sid and sid ~= "" then
-      local ok_v, view = pcall(rex.session.view, { session_id = sid })
-      if ok_v and type(view) == "table" and type(view.windows) == "table" then
-        local slabel = view.label or s.label or ""
-        for _, w in ipairs(view.windows) do
-          local block_id = w.focused_block_id
-          if not block_id and type(w.layers) == "table" then
-            for _, layer in ipairs(w.layers) do
-              if type(layer.blocks) == "table" and layer.blocks[1] then
-                block_id = layer.blocks[1].block_id
-                break
-              end
-            end
-          end
-          out[#out + 1] = {
-            session_id = sid,
-            session_label = slabel,
-            window_id = w.window_id or w.id,
-            window_label = w.label or "",
-            block_id = block_id,
-          }
-        end
-      end
-    end
-  end
-  return out
-end
-
-local function annotate_threads_with_rex(cfg, threads)
-  if not cfg.search_rex_titles or #threads == 0 then
-    return threads
-  end
-  local home = os.getenv("HOME") or ""
-  local windows = collect_rex_windows()
-  if #windows == 0 then return threads end
-  local by_cwd = {}
-  for _, w in ipairs(windows) do
-    if w.window_label ~= "" and not w.window_label:match("^Window [0-9a-f]+$") then
-      local w_cwd = pane_cwd({ session_id = w.session_id, block_id = w.block_id })
-      if w_cwd ~= "" and w_cwd ~= home and not by_cwd[w_cwd] then
-        by_cwd[w_cwd] = w.window_label
-      end
-    end
-  end
-  for _, t in ipairs(threads) do
-    local label = t.cwd and by_cwd[t.cwd] or nil
-    if label and not (t.subtitle or ""):find("Rex: ", 1, true) then
-      t.subtitle = (t.subtitle and t.subtitle ~= "" and (t.subtitle .. " · ") or "") .. "Rex: " .. label
-    end
-  end
-  return threads
-end
-
-local function search_threads_with_rex(cfg, query, limit)
-  local hits, err = atuin.threads_search(cfg, query, { limit = limit })
-  if not cfg.search_rex_titles then
-    return hits, err
-  end
-  local terms = {}
-  for w in tostring(query or ""):gmatch("%S+") do
-    terms[#terms + 1] = w:lower()
-  end
-  if #terms == 0 then
-    return hits, err
-  end
-
-  local home = os.getenv("HOME") or ""
-  local windows = collect_rex_windows()
-  if #windows == 0 then
-    return hits, err
-  end
-
-  local seen = {}
-  for _, t in ipairs(hits) do
-    seen[t.id] = t
-    if t.session_id and t.session_id ~= "" then seen[t.session_id] = t end
-  end
-
-  local rex_hits = {}
-  for _, w in ipairs(windows) do
-    local hay = ((w.session_label or "") .. " " .. (w.window_label or "")):lower()
-    local matched = hay ~= " "
-    for _, term in ipairs(terms) do
-      if not hay:find(term, 1, true) then
-        matched = false
-        break
-      end
-    end
-    if matched then
-      local tag = w.window_label ~= "" and w.window_label or w.session_label
-      local candidates = {}
-      local w_cwd = pane_cwd({ session_id = w.session_id, block_id = w.block_id })
-      if w_cwd ~= "" and w_cwd ~= home then
-        for _, t in ipairs(atuin.threads_list(cfg, { workspace = w_cwd, limit = 10 })) do
-          candidates[#candidates + 1] = t
-        end
-      end
-      local label_words = {}
-      for word in (w.window_label or ""):gmatch("[A-Za-z0-9]+") do
-        if #word >= 3 then
-          label_words[#label_words + 1] = word
-        end
-      end
-      if #label_words > 0 then
-        for _, t in ipairs(atuin.threads_search(cfg, table.concat(label_words, " "), { limit = 5 })) do
-          candidates[#candidates + 1] = t
-        end
-      end
-      for _, t in ipairs(candidates) do
-        local existing = seen[t.id] or (t.session_id and seen[t.session_id])
-        if existing then
-          if tag ~= "" and not (existing.subtitle or ""):find("Rex: ", 1, true) then
-            existing.subtitle = (existing.subtitle and existing.subtitle ~= "" and (existing.subtitle .. " · ") or "") .. "Rex: " .. tag
-          end
-        else
-          if tag ~= "" then
-            t.subtitle = (t.subtitle and t.subtitle ~= "" and (t.subtitle .. " · ") or "") .. "Rex: " .. tag
-          end
-          seen[t.id] = t
-          if t.session_id and t.session_id ~= "" then seen[t.session_id] = t end
-          rex_hits[#rex_hits + 1] = t
-        end
-      end
-    end
-  end
-
-  if #rex_hits == 0 then
-    return hits, err
-  end
-  local merged = {}
-  for _, t in ipairs(rex_hits) do
-    merged[#merged + 1] = t
-    if #merged >= limit then return merged, nil end
-  end
-  for _, t in ipairs(hits) do
-    merged[#merged + 1] = t
-    if #merged >= limit then return merged, nil end
-  end
-  return merged, nil
-end
-
 function M.define(cfg)
   if cfg.kv_handoff then
     rex.action{
@@ -869,208 +703,284 @@ function M.define(cfg)
     end,
   }
 
-local function scan_resume_record(val, depth)
-  if (depth or 0) > 4 or type(val) ~= "table" then
-    return nil, nil
+-- The chat this pane runs (exact, from its link), or else the few likely chats:
+-- same pane before, same folder and same agent, newest first. Never picks one silently.
+local function current_chat(plugin_cfg, ctx, cwd, recs, rows)
+  if not ctx or not ctx.block_id then return nil, {} end
+  local mine = links.for_block(recs, ctx.block_id)
+  -- A reused pane has several links; the open one is what it runs now, wherever
+  -- it sits in the file (a chat the pane returns to keeps its old record).
+  local exact
+  for _, rec in ipairs(mine) do
+    if rec.open then exact = rec; break end
   end
-  local uuid = nil
-  local prog = type(val.program) == "string" and val.program or nil
-  for _, k in ipairs({ "uuid", "session_id", "id", "thread_id" }) do
-    if type(val[k]) == "string" and #val[k] == 36
-      and val[k]:match("^[0-9a-fA-F]+%-[0-9a-fA-F]+%-[0-9a-fA-F]+%-[0-9a-fA-F]+%-[0-9a-fA-F]+$") then
-      uuid = val[k]
-      break
+  if exact then
+    local row = nil
+    for _, r in ipairs(rows) do
+      if r.session_id == exact.chat_id then row = r; break end
+    end
+    row = row or chats.lookup(plugin_cfg, exact.chat_id)
+    if row then
+      row.link, row.open = exact, true
+      return row, {}
     end
   end
-  if uuid then return uuid, prog end
-  for _, v in pairs(val) do
-    if type(v) == "table" then
-      local u, p = scan_resume_record(v, (depth or 0) + 1)
-      if u then return u, p or prog end
+  local agent
+  if ctx.session_id and rex.call ~= nil then
+    local ok, p = pcall(rex.call, TERMINAL .. ".process", { session_id = ctx.session_id, block_id = ctx.block_id })
+    local name = ok and type(p) == "table" and p.foreground and (p.foreground.name or p.foreground.program) or nil
+    agent = name and links.PROGRAM_HARNESS[tostring(name):match("([^/]+)$") or ""] or nil
+  end
+  local picked, seen = {}, {}
+  local function add(r)
+    if r and not seen[r.session_id] and #picked < 5 then
+      seen[r.session_id] = true
+      r.match = "guess"
+      r.guess_from = r.guess_from or "this pane"
+      picked[#picked + 1] = r
     end
   end
-  return nil, nil
-end
-
-local function detect_current_pane_thread(plugin_cfg, ctx, cwd, recent_threads)
-  -- Tier 1: Rex terminal.program_resume_records (running AI agent UUID in this pane)
-  if ctx and ctx.session_id and ctx.block_id and type(rex) == "table" and rex.call ~= nil then
-    local ok, res = pcall(rex.call, TERMINAL .. ".program_resume_records", {
-      session_id = ctx.session_id,
-      block_id = ctx.block_id,
-    })
-    if ok and type(res) == "table" and type(res.records) == "table" then
-      local uuid, prog = scan_resume_record(res.records)
-      if uuid then
-        local norm_prog = prog and atuin.normalize_thread_harness(prog) or nil
-        for _, t in ipairs(recent_threads or {}) do
-          if t.id == uuid or t.session_id == uuid then
-            return {
-              id = t.id,
-              session_id = t.session_id,
-              summary = t.summary,
-              subtitle = t.subtitle,
-              harness = t.harness or norm_prog,
-              cwd = t.cwd,
-            }
-          end
-        end
-        local codex_titles = atuin.codex_thread_titles()
-        local title = (codex_titles and codex_titles[uuid]) or nil
-        local meta = {}
-        if norm_prog then meta[#meta + 1] = norm_prog end
-        if cwd and cwd ~= "" then meta[#meta + 1] = cwd end
-        meta[#meta + 1] = uuid:sub(1, 8)
-        return {
-          id = uuid,
-          session_id = uuid,
-          summary = title or uuid,
-          subtitle = table.concat(meta, " · "),
-          harness = norm_prog,
-          cwd = cwd,
-        }
-      end
+  for _, rec in ipairs(mine) do
+    for _, r in ipairs(rows) do
+      if r.session_id == rec.chat_id then add(r) end
     end
   end
-
-  -- Tier 2: Non-HOME cwd match against recent threads or workspace query
   local home = os.getenv("HOME") or ""
   if cwd and cwd ~= "" and cwd ~= home then
-    for _, t in ipairs(recent_threads or {}) do
-      if t.cwd == cwd then
-        return t
-      end
-    end
-    local scoped = atuin.threads_list(plugin_cfg, { workspace = cwd, limit = 1 })
-    if scoped and scoped[1] then
-      return scoped[1]
+    for _, r in ipairs(rows) do
+      local dir = (r.link and r.link.start_cwd) or r.cwd
+      if dir == cwd and (not agent or r.harness == agent) then add(r) end
     end
   end
-
-  -- Tier 3: Focused Rex window label
-  if plugin_cfg.search_rex_titles then
-    local _, win_label = current_rex_labels(ctx)
-    if win_label and win_label ~= "" and not win_label:match("^Window [0-9a-f]+$") then
-      local words = {}
-      for w in win_label:gmatch("[A-Za-z0-9]+") do
-        if #w >= 3 then words[#words + 1] = w end
-      end
-      if #words > 0 then
-        local hits = atuin.threads_search(plugin_cfg, table.concat(words, " "), { limit = 1 })
-        if hits and hits[1] then
-          return hits[1]
-        end
-      end
-    end
-  end
-
-  return nil
+  return nil, picked
 end
 
-  rex.action{
+-- Opt-in (title_as_rex_label): use the chat title as the window label, but only
+-- for a label nobody chose (shell, "Window 1a2b3c4d") and a window with one open chat.
+local function label_generic_windows(plugin_cfg, blocks, recs, rows)
+  if not plugin_cfg.title_as_rex_label then return end
+  local titles = {}
+  for _, r in ipairs(rows) do
+    if r.title and r.title ~= "" then titles[r.session_id] = r.title end
+  end
+  local open_by_block = {}
+  for _, rec in ipairs(recs) do
+    if rec.open then open_by_block[rec.block_id] = rec end
+  end
+  local per_window = {}
+  for _, b in ipairs(blocks) do
+    local rec = open_by_block[b.block_id]
+    if rec then
+      local w = per_window[b.window_id] or { blk = b, chats = {} }
+      w.chats[rec.chat_id] = true
+      per_window[b.window_id] = w
+    end
+  end
+  for window_id, w in pairs(per_window) do
+    local only, n = nil, 0
+    for id in pairs(w.chats) do only, n = id, n + 1 end
+    local title = n == 1 and titles[only] or nil
+    if title and links.generic_label(w.blk.window_label) then
+      pcall(rex.call, "session.set_window_label", {
+        session_id = w.blk.session_id,
+        window_id = window_id,
+        label = title:gsub("%s+", " "):sub(1, 128),
+      })
+    end
+  end
+end
+
+local function live_windows(blocks)
+  local out, seen = {}, {}
+  for _, b in ipairs(blocks) do
+    if not seen[b.window_id] then
+      seen[b.window_id] = true
+      out[#out + 1] = {
+        session_label = b.session_label or "",
+        window_label = b.window_label or "",
+        cwd = pane_cwd({ session_id = b.session_id, block_id = b.block_id }),
+      }
+    end
+  end
+  return out
+end
+
+local function copy(t)
+  local out = {}
+  for k, v in pairs(t or {}) do out[k] = v end
+  return out
+end
+
+  local resume_action
+  resume_action = {
     name = "atuin_threads",
     title = "Atuin: Resume",
     category = "Atuin",
-    description = "Search or pick a thread (Atuin, Codex, and Rex titles) in Rex UI and resume, fork, or continue it in another agent.",
-    keywords = "atuin resume threads continue fork search ai agent agy codex claude",
-    args = { id = "string?", target = "string?", limit = "integer?", workspace = "string?", harness = "string?", query = "string?", fork = "boolean?" },
+    description = "Find a chat by title, Rex name, ID, folder, agent, machine or conversation words, then go to its open pane or resume it in its start folder.",
+    keywords = "atuin resume threads chats continue fork search ai agent agy codex claude grok opencode pi",
+    args = {
+      id = "string?", target = "string?", harness = "string?", query = "string?", fork = "boolean?", as_is = "boolean?",
+      agent = "string?", host = "string?", here = "boolean?", open = "boolean?", closed = "boolean?",
+      current = "boolean?", workspace = "string?", limit = "integer?",
+    },
     run = function(ctx, args)
       sync_settings(cfg)
       local cwd = pane_cwd(ctx)
-      local limit = args.limit or 50
-      local chosen = args.id
+      local blocks, complete = links.blocks()
+      local ok_sweep, recs = pcall(links.sweep, { blocks = blocks, complete = complete })
+      if not ok_sweep or type(recs) ~= "table" then recs = links.load() end
+      local by_chat = links.by_chat(recs)
+
+      local filters = { agent = args.agent, host = args.host, here = args.here, open = args.open, closed = args.closed }
+      if args.agent then filters.agent = atuin.THREAD_HARNESS_ALIASES[args.agent] or args.agent end
+      if args.workspace and args.workspace ~= "" then
+        filters.here, cwd = true, args.workspace
+      end
+
+      local function attach(row)
+        row.link = row.link or by_chat[row.session_id]
+        if row.link then row.open = row.link.open == true
+        elseif row.open == nil then row.open = chats.recently_updated(row.updated_at) end
+        return row
+      end
+
+      -- What this pane runs: exact from its link, else likely chats. Printed, never picked.
+      if args.current then
+        local rows = chats.find(cfg, "", { cwd = cwd, links = recs, filters = { here = true } })
+        local cur, likely = current_chat(cfg, ctx, cwd, recs, rows)
+        if cur then
+          return { thread_id = cur.session_id, harness = cur.harness, title = cur.title, block_id = cur.link and cur.link.block_id }
+        end
+        local list = {}
+        for _, r in ipairs(likely) do
+          list[#list + 1] = { thread_id = r.session_id, harness = r.harness, title = r.title, updated_at = r.updated_at }
+        end
+        return {
+          message = #list > 0 and "this pane's chat ID isn't known; likely chats, newest first (not picked)" or "this pane's chat ID isn't known and no likely chats were found",
+          candidates = list,
+        }
+      end
+
+      local chosen_row
+      local query = args.query and args.query:gsub("^%s+", ""):gsub("%s+$", "") or ""
+      local direct = args.id
+      if not direct and query ~= "" and not query:find("%s") and chats.looks_like_id(query) then
+        local r = chats.lookup(cfg, query)
+        if r then chosen_row = attach(r) end
+      end
+      if direct then
+        if direct:sub(1, 1) == "-" then error("invalid thread id", 0) end
+        local r = chats.lookup(cfg, direct)
+        if not r then
+          local link = by_chat[direct]
+          r = link and { session_id = link.chat_id, atuin_id = link.chat_id, harness = link.harness } or nil
+        end
+        if not r and (args.harness or args.fork) then
+          -- A handoff can arrive before the chat syncs here; --in syncs first in the new pane.
+          r = { session_id = direct, atuin_id = direct }
+        end
+        if not r then return { message = "no chat with ID " .. direct } end
+        chosen_row = attach(r)
+      end
+
       local dest_harness = args.harness
       local do_fork = args.fork == true
-      if not chosen then
-        local threads
-        if args.query and args.query ~= "" then
-          threads = search_threads_with_rex(cfg, args.query, limit)
-          if #threads == 0 then return { message = "no matching Atuin threads for: " .. args.query } end
-        else
-          threads = annotate_threads_with_rex(cfg, atuin.threads_list(cfg, { limit = limit, workspace = args.workspace }))
-          if #threads == 0 then return { message = "no captured Atuin threads found" } end
-        end
-        local by_id = {}
-        local items = {}
-        local current_thread = nil
-        if not (args.query and args.query ~= "") then
-          current_thread = detect_current_pane_thread(cfg, ctx, cwd, threads)
-          if current_thread then
-            by_id[current_thread.id] = current_thread
-            items[#items + 1] = {
-              id = current_thread.id,
-              title = current_thread.summary,
-              subtitle = "Current pane · " .. (current_thread.subtitle or current_thread.id),
-              icon = "sparkles",
-            }
+      if not chosen_row then
+        local rows, _, ferr = chats.find(cfg, query, {
+          cwd = cwd,
+          links = recs,
+          filters = filters,
+          windows = (query ~= "" and cfg.search_rex_titles) and live_windows(blocks) or nil,
+        })
+        label_generic_windows(cfg, blocks, recs, rows)
+        local by_id, items = {}, {}
+        local cur, likely = nil, {}
+        if query == "" and not filters.here and not filters.open and not filters.closed and not filters.agent and not filters.host then
+          cur, likely = current_chat(cfg, ctx, cwd, recs, rows)
+          if cur then
+            by_id[cur.session_id] = cur
+            local it = chats.item(cfg, cur)
+            it.subtitle = "This pane · " .. it.subtitle
+            it.icon = "sparkles"
+            items[#items + 1] = it
           end
-          items[#items + 1] = {
-            id = "__search__",
-            title = "Search all Atuin threads...",
-            subtitle = "Full-text search across every captured thread (titles, messages, tools)",
-            icon = "magnifyingglass",
-          }
-          if cwd ~= "" and not args.workspace then
-            items[#items + 1] = {
-              id = "__cwd__",
-              title = "Filter to current directory (" .. cwd .. ")",
-              subtitle = "List threads whose cwd is at or under this pane's directory",
-              icon = "folder",
-            }
+          for _, r in ipairs(likely) do
+            by_id[r.session_id] = r
+            local it = chats.item(cfg, r)
+            it.title = "Likely this pane? " .. it.title
+            items[#items + 1] = it
+          end
+          items[#items + 1] = { id = "__search__", title = "Search...", subtitle = "Words combine: title, Rex name, ID, folder, agent, machine, conversation (e.g. miradita codex). Filters: agent: host: is:here is:open is:closed", icon = "magnifyingglass" }
+          if cwd ~= "" then
+            items[#items + 1] = { id = "__here__", title = "This folder", subtitle = cwd, icon = "folder" }
+          end
+          items[#items + 1] = { id = "__open__", title = "Open now", subtitle = "Chats running in a Rex pane", icon = "play.circle" }
+          items[#items + 1] = { id = "__closed__", title = "Closed", subtitle = "Chats with no open pane", icon = "stop.circle" }
+          items[#items + 1] = { id = "__agent__", title = "Agent...", subtitle = "Only one agent's chats", icon = "person.crop.circle" }
+          items[#items + 1] = { id = "__host__", title = "Machine...", subtitle = "Only one machine's chats", icon = "desktopcomputer" }
+        end
+        local unfiltered = query == "" and not filters.here and not filters.open and not filters.closed and not filters.agent and not filters.host
+        if #rows == 0 and unfiltered and not cur and #likely == 0 then
+          local msg = "no captured Atuin threads found"
+          if ferr then msg = msg .. " (atuin: " .. tostring(ferr):match("^[^\n]*") .. ")" end
+          return { message = msg }
+        end
+        if #rows == 0 and #items == 0 then
+          return { message = (query ~= "" and ("no matching chats for: " .. query)) or (ferr and tostring(ferr)) or "no chats found" }
+        end
+        local max_rows = args.limit or cfg.picker_rows or 400
+        for i, r in ipairs(rows) do
+          if i > max_rows then break end
+          if not by_id[r.session_id] then
+            by_id[r.session_id] = r
+            items[#items + 1] = chats.item(cfg, r)
           end
         end
-        for _, item in ipairs(thread_picker_items(threads, by_id)) do
-          if not current_thread or item.id ~= current_thread.id then
-            items[#items + 1] = item
-          end
-        end
-        local why
-        chosen, why = rex.ui.pick{ title = "Atuin Agent Threads", placeholder = "Pick a thread or search all", items = items }
+        local title = "Atuin: Resume" .. (query ~= "" and (" · " .. query) or "")
+        local chosen, why = rex.ui.pick{ title = title, placeholder = "Type to narrow, or pick Search... to search everything", items = items }
         if not chosen then
           if why == "cancelled" then return end
           error(why, 0)
         end
+        local again = copy(args)
         if chosen == "__search__" then
-          local q, qwhy = rex.ui.input{
-            title = "Search Atuin Threads",
-            placeholder = "Keywords (e.g. macos tiling, runtime.lua)",
-            confirm = "Search",
-          }
-          if not q or q:gsub("^%s+", ""):gsub("%s+$", "") == "" then
+          local q, qwhy = rex.ui.input{ title = "Search chats", placeholder = "e.g. miradita codex, nucbox talus, 0cdb9339, is:open", confirm = "Search" }
+          if not q or q:gsub("%s", "") == "" then
             if qwhy == "cancelled" or not qwhy then return end
             error(qwhy, 0)
           end
-          local found = search_threads_with_rex(cfg, q, limit)
-          if #found == 0 then return { message = "no matching Atuin threads for: " .. q } end
-          by_id = {}
-          local swhy
-          chosen, swhy = rex.ui.pick{
-            title = "Atuin Thread Search: " .. q,
-            placeholder = "Pick a matching thread to resume",
-            items = thread_picker_items(found, by_id),
-          }
-          if not chosen then
-            if swhy == "cancelled" then return end
-            error(swhy, 0)
+          again.query = q
+          return resume_action.run(ctx, again)
+        elseif chosen == "__here__" then
+          again.here = true
+          return resume_action.run(ctx, again)
+        elseif chosen == "__open__" then
+          again.open = true
+          return resume_action.run(ctx, again)
+        elseif chosen == "__closed__" then
+          again.closed = true
+          return resume_action.run(ctx, again)
+        elseif chosen == "__agent__" or chosen == "__host__" then
+          local values, seen = {}, {}
+          for _, r in ipairs(rows) do
+            local v = chosen == "__agent__" and r.harness or chats.host_label(cfg, r)
+            if v and not seen[v] then
+              seen[v] = true
+              values[#values + 1] = { id = v, title = v, subtitle = chosen == "__agent__" and "agent" or "machine" }
+            end
           end
-        elseif chosen == "__cwd__" then
-          local scoped = atuin.threads_list(cfg, { limit = limit, workspace = cwd })
-          if #scoped == 0 then return { message = "no captured Atuin threads in " .. cwd } end
-          by_id = {}
-          local cwhy
-          chosen, cwhy = rex.ui.pick{
-            title = "Atuin Threads (" .. cwd .. ")",
-            placeholder = "Pick a thread to resume",
-            items = thread_picker_items(scoped, by_id),
-          }
-          if not chosen then
-            if cwhy == "cancelled" then return end
-            error(cwhy, 0)
+          local v, vwhy = rex.ui.pick{ title = chosen == "__agent__" and "Agent" or "Machine", items = values }
+          if not v then
+            if vwhy == "cancelled" then return end
+            error(vwhy, 0)
           end
+          if chosen == "__agent__" then again.agent = v else again.host = v end
+          return resume_action.run(ctx, again)
         end
+        chosen_row = by_id[chosen]
+        if not chosen_row then error("unknown chat: " .. tostring(chosen), 0) end
         if not dest_harness and not do_fork then
-          local orig_harness = by_id[chosen] and by_id[chosen].harness or nil
-          local picked_harness, hwhy = pick_thread_harness(orig_harness, chosen)
+          local picked_harness, hwhy = pick_thread_harness(chosen_row.harness, chosen_row.session_id)
           if not picked_harness then
             if hwhy == "cancelled" then return end
             error(hwhy, 0)
@@ -1082,32 +992,91 @@ end
           end
         end
       end
-      if chosen:sub(1, 1) == "-" then error("invalid thread id", 0) end
+
       if do_fork and dest_harness then
         error("cannot combine fork with harness (--in)", 0)
+      end
+      local thread_id = chosen_row.atuin_id or chosen_row.session_id
+      if tostring(thread_id):sub(1, 1) == "-" then error("invalid thread id", 0) end
+
+      -- Still open in a Rex pane: go there instead of starting a second copy.
+      local link = chosen_row.link
+      if not do_fork and not dest_harness and link and link.open and link.rex_session_id then
+        local where
+        for _, b in ipairs(blocks) do
+          if b.block_id == link.block_id then where = b; break end
+        end
+        local other = ctx and ctx.session_id and link.rex_session_id ~= ctx.session_id
+        -- Another session's blocks need this connection attached to it for the call.
+        if other then pcall(rex.call, "session.attach", { session_id = link.rex_session_id }) end
+        local fok, _, ferr = pcall(rex.call, "session.focus_block", { session_id = link.rex_session_id, block_id = link.block_id })
+        if other then pcall(rex.call, "session.detach", { session_id = link.rex_session_id }) end
+        if not fok then ferr = _ end
+        if ferr then error(ferr, 0) end
+        local msg = "chat is open; focused its pane"
+        if where then
+          msg = string.format("chat is open in Rex session %s, window %s; focused its pane there", tostring(where.session_label), tostring(where.window_label))
+        end
+        return { thread_id = chosen_row.session_id, focused_block = link.block_id, session_id = link.rex_session_id, message = msg }
+      end
+
+      -- Changed in the last few minutes and no Rex pane is linked to it: it may still be
+      -- running somewhere Rex can't see, and resuming would start a second copy.
+      if not do_fork and not dest_harness and not args.as_is and chosen_row.open and not link then
+        return {
+          thread_id = chosen_row.session_id,
+          message = "this chat changed " .. chats.age(chosen_row.updated_at)
+            .. " ago and no Rex pane is linked to it, so it may still be running; run Resume again with as_is=true to resume it anyway",
+        }
+      end
+
+      -- It ran on another machine: resume it there.
+      local here_host = chats.local_host(cfg)
+      if not dest_harness and not do_fork and here_host and chosen_row.host and chosen_row.host ~= here_host then
+        local label = chats.host_label(cfg, chosen_row)
+        local out = { thread_id = chosen_row.session_id, host = label }
+        local sid = tostring(chosen_row.session_id or "")
+        if chosen_row.host_label and label:match("^[%w][%w%-_.]*$") and sid:match("^[%w][%w%-_:.]*$") then
+          out.message = "this chat ran on " .. label .. "; resume it there"
+          -- Both words were checked against plain-ID characters above, so the line is safe to paste.
+          out.command = "rex -S " .. label .. " run -- atuin resume " .. sid
+        else
+          -- Without the `chat` helper only Atuin's host ID is known, not a Rex server name.
+          out.message = "this chat ran on another machine (Atuin host " .. tostring(chosen_row.host)
+            .. "); run `atuin resume " .. tostring(chosen_row.session_id) .. "` there"
+        end
+        return out
+      end
+
+      local dir = chats.start_dir(cfg, chosen_row)
+      local note
+      if not chats.dir_exists(dir) then
+        if type(dir) == "string" and dir ~= "" then
+          note = "start folder " .. dir .. " no longer exists; resumed in " .. tostring(cwd)
+        end
+        dir = cwd
       end
       local argv
       if dest_harness then
         local norm_harness, herr = atuin.normalize_thread_harness(dest_harness)
         if not norm_harness then error(herr, 0) end
         dest_harness = norm_harness
-        argv = sync_resume_argv(cfg.atuin_bin, dest_harness, chosen)
+        argv = sync_resume_argv(cfg.atuin_bin, dest_harness, thread_id)
       elseif do_fork then
-        argv = { cfg.atuin_bin, "threads", "resume", "--fork", chosen }
+        argv = { cfg.atuin_bin, "threads", "resume", "--fork", thread_id }
       else
-        argv = { cfg.atuin_bin, "threads", "resume", chosen }
+        argv = chats.resume_argv(cfg, chosen_row)
       end
-      local out = split_or_open(cfg, ctx, args.target, argv, cwd)
-      out.thread_id = chosen
-      if dest_harness then
-        out.harness = dest_harness
-      end
-      if do_fork then
-        out.fork = true
-      end
+      local out = split_or_open(cfg, ctx, args.target, argv, dir)
+      out.thread_id = chosen_row.session_id
+      out.cwd = dir
+      out.note = note
+      if dest_harness then out.harness = dest_harness end
+      if do_fork then out.fork = true end
       return out
     end,
   }
+  rex.action(resume_action)
 
   rex.action{
     name = "atuin_settings",

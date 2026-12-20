@@ -18,7 +18,11 @@ local input_queue = split_csv(os.getenv("REX_ATUIN_E2E_INPUTS"))
 rex.ui.pick = function(spec)
   local next_val = table.remove(pick_queue, 1)
   local fh = assert(io.open(fixture .. "/ui.log", "a"))
-  assert(fh:write("PICK:" .. tostring(spec.title) .. "=>" .. tostring(next_val) .. "\n"))
+  local ids = {}
+  for i, it in ipairs(spec.items or {}) do
+    if i <= 12 then ids[#ids + 1] = tostring(it.id) end
+  end
+  assert(fh:write("PICK:" .. tostring(spec.title) .. " [" .. table.concat(ids, ",") .. "]=>" .. tostring(next_val) .. "\n"))
   assert(fh:close())
   if not next_val or next_val == "__CANCEL__" then
     return nil, "cancelled"
