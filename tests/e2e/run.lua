@@ -366,7 +366,8 @@ pick_queue = { "thr-e2e-1", "__same__" }
 local th_run = defined.atuin_threads.run(ctx, {})
 local has_collapsed_title = false
 for _, it in ipairs(thread_pick_items or {}) do
-  if it.id == "thr-e2e-1" and it.title == "first line second line third line" then
+  -- A same-folder chat is offered as "Likely this pane? <title>".
+  if it.id == "thr-e2e-1" and it.title:sub(-#"first line second line third line") == "first line second line third line" then
     has_collapsed_title = true
   end
 end

@@ -921,7 +921,9 @@ end
         end
         local unfiltered = query == "" and not filters.here and not filters.open and not filters.closed and not filters.agent and not filters.host
         if #rows == 0 and unfiltered and not cur and #likely == 0 then
-          return { message = (ferr and tostring(ferr)) or "no captured Atuin threads found" }
+          local msg = "no captured Atuin threads found"
+          if ferr then msg = msg .. " (atuin: " .. tostring(ferr):match("^[^\n]*") .. ")" end
+          return { message = msg }
         end
         if #rows == 0 and #items == 0 then
           return { message = (query ~= "" and ("no matching chats for: " .. query)) or (ferr and tostring(ferr)) or "no chats found" }
