@@ -5,3 +5,6 @@
 - `atuin_handoff`, `atuin_runbooks`, and `atuin_threads` require an Atuin `18.x` binary with `kv`, `scripts`, and `threads` subcommands available on `PATH` (or configured via `atuin_bin`).
 - `split` and `same_pane` targets require an active Rex session and block; when invoking from outside a pane, pass `-s <session> target=new_window` (or set `REX_SESSION`).
 - `rex.ui.pick` requires a connected Rex client that supports interactive prompts.
+- Atuin: Resume links a pane to its chat only for agents that report a resume record to Rex (Claude Code, pi), or that pass a session variable to their child processes (Codex while it runs a command, Grok, OpenCode). Antigravity could not be checked (its quota was used up during testing), so its open panes may only be found by name and folder, labelled as a guess.
+- A chat open in another Rex session gets focused inside that session. Rex has no call to switch your app to it, so the result names the session and window.
+- `links.jsonl` keeps the newest 2000 links and lives on each machine. A chat that ran on another machine is found through Atuin sync, but its Rex names come only from that machine's file.

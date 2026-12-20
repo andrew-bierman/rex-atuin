@@ -92,6 +92,12 @@ local function exec_capture(argv)
   return out, nil
 end
 
+M.exec = exec_capture
+M.resolve_bin = function(bin)
+  if type(rex) == "table" and rex.exec ~= nil then return resolve_bin(bin) end
+  return bin
+end
+
 local function split_lines(s)
   local out = {}
   for line in tostring(s):gmatch("[^\r\n]+") do

@@ -1,0 +1,438 @@
+-- Find agent chats for Atuin: Resume.
+--
+-- One search box. Words combine (every word must match) across the Atuin title,
+-- Rex session/window/pane names, session or thread IDs (or a prefix), Rex block
+-- IDs, folder or repo, agent, machine and conversation text.
+-- Quick filters: agent:NAME  host:NAME (or machine:NAME)  is:here  is:open  is:closed.
+--
+-- The Atuin side is the dotfiles `chat` helper (`chat list`, ndjson) when it is
+-- installed, so the plugin and `chat` share one search. Without it the plugin
+-- uses Atuin's own full-text search (`atuin threads search`), which already
+-- matches titles, IDs, ID prefixes and conversation text. The Rex side (names,
+-- open panes, block IDs) comes from the link store in links.lua, which `chat`
+-- reads too.
+local atuin = require("rex_atuin.atuin")
+local links = require("rex_atuin.links")
+
+local M = {}
+
+local OPEN_MINUTES = 10
+
+local function trim(s)
+  return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function decode(s)
+  if not (type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil) then return nil end
+  local ok, v = pcall(rex.json.decode, s)
+  if ok then return v end
+  return nil
+end
+
+-- words, filters from the search box text.
+function M.parse_query(q)
+  local words, f = {}, {}
+  for tok in tostring(q or ""):gmatch("%S+") do
+    local k, v = tok:match("^(%a+):(.+)$")
+    k = k and k:lower()
+    if k == "agent" then
+      f.agent = atuin.THREAD_HARNESS_ALIASES[v:lower()] or v:lower()
+    elseif k == "host" or k == "machine" then
+      f.host = v:lower()
+    elseif k == "is" and v:lower() == "open" then
+      f.open = true
+    elseif k == "is" and v:lower() == "closed" then
+      f.closed = true
+    elseif k == "is" and v:lower() == "here" then
+      f.here = true
+    else
+      words[#words + 1] = tok
+    end
+  end
+  return words, f
+end
+
+-- An ID or ID prefix: one token of ID characters with a digit, at least 6 long.
+function M.looks_like_id(s)
+  s = trim(s)
+  return #s >= 6 and not s:find("%s") and s:match("^[%w%-_:]+$") ~= nil and s:find("%d") ~= nil
+end
+
+local function iso_epoch(iso)
+  local y, mo, d, h, mi, sec = tostring(iso or ""):match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
+  if not y then return nil end
+  local t = os.time({ year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = tonumber(h), min = tonumber(mi), sec = tonumber(sec), isdst = false })
+  -- os.time reads the table as local time; the input is UTC.
+  local utc_now = os.time(os.date("!*t"))
+  return t + (os.time() - utc_now)
+end
+
+function M.age(iso, now)
+  local t = iso_epoch(iso)
+  if not t then return "" end
+  local s = math.max(0, (now or os.time()) - t)
+  if s < 90 then return "now" end
+  if s < 5400 then return string.format("%dm", math.floor(s / 60 + 0.5)) end
+  if s < 129600 then return string.format("%dh", math.floor(s / 3600 + 0.5)) end
+  return string.format("%dd", math.floor(s / 86400 + 0.5))
+end
+
+local function recently_updated(iso)
+  local t = iso_epoch(iso)
+  return t ~= nil and os.time() - t < OPEN_MINUTES * 60
+end
+
+-- Normalize one thread object (atuin list/search JSON or a `chat list` row).
+function M.row(t)
+  if type(t) ~= "table" then return nil end
+  if type(t.session) == "table" then t = t.session end
+  if not t.session_id and not t.atuin_id then return nil end
+  return {
+    harness = t.harness,
+    session_id = t.session_id or t.atuin_id,
+    atuin_id = t.atuin_id or t.session_id,
+    host = t.host,
+    host_label = t.host_label,
+    cwd = t.cwd,
+    title = t.title,
+    preview = t.preview,
+    updated_at = t.updated_at or t.started_at,
+    started_at = t.started_at,
+    open = t.open,
+    parent = t.parent,
+  }
+end
+
+local function rows_from(out)
+  local rows = {}
+  local doc = decode(out)
+  if type(doc) == "table" and (doc[1] ~= nil or next(doc) == nil) then
+    for _, t in ipairs(doc) do
+      local r = M.row(t)
+      if r then rows[#rows + 1] = r end
+    end
+    return rows
+  end
+  for line in tostring(out):gmatch("[^\n]+") do
+    local r = M.row(decode(line))
+    if r then rows[#rows + 1] = r end
+  end
+  return rows
+end
+
+-- The `chat` helper, if installed (cfg.chat_bin = false turns it off).
+function M.chat_bin(cfg)
+  if cfg.chat_bin == false then return nil end
+  local bin = atuin.resolve_bin(cfg.chat_bin or "chat")
+  if type(bin) == "string" and bin:find("/", 1, true) then return bin end
+  return nil
+end
+
+local function since_arg(days)
+  return os.date("!%Y-%m-%dT%H:%M:%SZ", os.time() - (days or 30) * 86400)
+end
+
+local function from_chat(cfg, bin, words, f, cwd)
+  local argv = { bin, "list", "--days", tostring(cfg.chat_days or 30) }
+  if f.agent then argv[#argv + 1] = "--agent"; argv[#argv + 1] = f.agent end
+  if f.host then argv[#argv + 1] = "--host"; argv[#argv + 1] = f.host end
+  if f.here then argv[#argv + 1] = "--here" end
+  for _, w in ipairs(words) do argv[#argv + 1] = w end
+  if f.here and cwd and cwd ~= "" then
+    -- `chat --here` means the folder it runs in.
+    local wrapped = { "/bin/sh", "-c", 'cd -- "$1" && shift && exec "$@"', "rex-atuin", cwd }
+    for _, a in ipairs(argv) do wrapped[#wrapped + 1] = a end
+    argv = wrapped
+  end
+  local out, err = atuin.exec(argv)
+  if not out then return nil, err end
+  return rows_from(out), nil
+end
+
+local from_atuin
+function from_atuin(cfg, words)
+  local argv
+  if #words > 0 then
+    argv = { cfg.atuin_bin, "threads", "search", "--limit", tostring(cfg.search_limit or 200), "--style", "json", "--" }
+    for _, w in ipairs(words) do argv[#argv + 1] = w end
+  else
+    argv = { cfg.atuin_bin, "threads", "list", "--since", since_arg(cfg.chat_days), "--style", "json" }
+    if cfg.exclude_subagents ~= false then argv[#argv + 1] = "--exclude-subagents" end
+  end
+  local out, err = atuin.exec(argv)
+  if not out then return nil, err end
+  local rows = {}
+  for _, r in ipairs(rows_from(out)) do
+    if not (cfg.exclude_subagents ~= false and r.parent) then rows[#rows + 1] = r end
+  end
+  -- A short ID prefix shared by several chats (time-ordered IDs often share their
+  -- first 8 characters) isn't in any message text, so list the chats it starts.
+  if #rows == 0 and #words == 1 and M.looks_like_id(words[1]) then
+    local prefix = words[1]:lower()
+    local all = from_atuin(cfg, {})
+    for _, r in ipairs(all or {}) do
+      if tostring(r.session_id):lower():sub(1, #prefix) == prefix or tostring(r.atuin_id):lower():sub(1, #prefix) == prefix then
+        rows[#rows + 1] = r
+      end
+    end
+  end
+  return rows, nil
+end
+
+-- One thread by exact ID or unique ID prefix (session/thread ID or Atuin ID).
+-- `atuin threads show` resolves both kinds of ID; search also matches a session ID inside text.
+function M.lookup(cfg, id)
+  id = trim(id):lower()
+  if id == "" then return nil end
+  local shown = atuin.exec({ cfg.atuin_bin, "threads", "show", id, "--style", "json" })
+  local doc = shown and decode(shown)
+  if type(doc) == "table" and type(doc.session) == "table" then
+    local r = M.row(doc.session)
+    if r then
+      for _, m in ipairs(doc.messages or {}) do
+        if type(m) == "table" and type(m.cwd) == "string" and m.cwd ~= "" then r.start_cwd = m.cwd; break end
+      end
+      return r
+    end
+  end
+  local out = atuin.exec({ cfg.atuin_bin, "threads", "search", "--limit", "20", "--style", "json", "--", id })
+  local hits = {}
+  for _, r in ipairs(out and rows_from(out) or {}) do
+    local sid, aid = tostring(r.session_id):lower(), tostring(r.atuin_id):lower()
+    if sid == id or aid == id then return r end
+    if sid:sub(1, #id) == id or aid:sub(1, #id) == id then hits[#hits + 1] = r end
+  end
+  if #hits == 1 then return hits[1] end
+  return nil, #hits
+end
+
+-- This machine's Atuin host ID (threads carry the host they ran on).
+function M.local_host(cfg)
+  if cfg._local_host then return cfg._local_host end
+  local out = atuin.exec({ cfg.atuin_bin, "threads", "list", "--this-host", "--limit", "1", "--style", "json" })
+  local rows = out and rows_from(out) or {}
+  cfg._local_host = rows[1] and rows[1].host or nil
+  return cfg._local_host
+end
+
+local function short_host(id)
+  local clean = tostring(id or ""):gsub("%-", "")
+  return clean ~= "" and ("host-" .. clean:sub(-4)) or "?"
+end
+
+function M.host_label(cfg, row)
+  if row.host_label and row.host_label ~= "" then return row.host_label end
+  local here = M.local_host(cfg)
+  if here and row.host == here then
+    local h = links.hostname()
+    if h then return h end
+  end
+  return short_host(row.host)
+end
+
+local function contains(hay, needle)
+  return hay ~= nil and tostring(hay):lower():find(needle, 1, true) ~= nil
+end
+
+local function under(path, dir)
+  return path and dir and dir ~= "" and (path == dir or path:sub(1, #dir + 1) == dir .. "/")
+end
+
+-- Find chats. Returns rows (newest first) and the source used ("chat" or "atuin").
+-- Each row may carry: link (links.lua record), rex_names, open, match ("rex name" or "guess").
+function M.find(cfg, query, opts)
+  opts = opts or {}
+  local words, f = M.parse_query(query)
+  for k, v in pairs(opts.filters or {}) do f[k] = v end
+  local cwd = opts.cwd
+
+  local rows, source, err
+  local bin = M.chat_bin(cfg)
+  if bin then
+    rows, err = from_chat(cfg, bin, words, f, cwd)
+    source = "chat"
+  end
+  if not rows then
+    if err and type(rex) == "table" and rex.log then rex.log("rex-atuin: chat failed, using atuin: " .. tostring(err)) end
+    rows, err = from_atuin(cfg, words)
+    source = "atuin"
+  end
+  if not rows then return {}, source, err end
+
+  local recs = opts.links or links.load()
+  local by_chat = links.by_chat(recs)
+  local seen = {}
+  for _, r in ipairs(rows) do seen[r.session_id] = true end
+
+  -- Rex names and block IDs: a closed pane's old name still finds its chat.
+  for _, rec in ipairs(links.match(recs, words)) do
+    if not seen[rec.chat_id] then
+      seen[rec.chat_id] = true
+      local r = M.lookup(cfg, rec.chat_id)
+      if r then
+        r.match = "rex name"
+        rows[#rows + 1] = r
+      end
+    end
+  end
+
+  -- Codex keeps its chat titles in session_index.jsonl, which Atuin doesn't search.
+  local codex_titles, codex_ordered = atuin.codex_thread_titles()
+  if #words > 0 then
+    local added = 0
+    for _, item in ipairs(codex_ordered) do
+      if added >= 10 then break end
+      if not seen[item.id] then
+        local hay, all = item.title:lower(), true
+        for _, w in ipairs(words) do
+          if not hay:find(w:lower(), 1, true) then all = false; break end
+        end
+        if all then
+          seen[item.id] = true
+          local r = M.lookup(cfg, item.id)
+          if r then
+            rows[#rows + 1] = r
+            added = added + 1
+          end
+        end
+      end
+    end
+  end
+  for _, r in ipairs(rows) do
+    if r.harness == "codex" and (not r.title or r.title == "") and codex_titles[r.session_id] then
+      r.title = codex_titles[r.session_id]
+    end
+  end
+
+  -- Guess: a live Rex window whose name matches but whose pane reports no chat.
+  if #words > 0 and opts.windows then
+    for _, w in ipairs(opts.windows) do
+      local hay = ((w.session_label or "") .. " " .. (w.window_label or "")):lower()
+      local all = true
+      for _, word in ipairs(words) do
+        if not hay:find(word:lower(), 1, true) then all = false; break end
+      end
+      if all and w.cwd and w.cwd ~= "" and w.cwd ~= (os.getenv("HOME") or "") then
+        for _, t in ipairs(atuin.threads_list(cfg, { workspace = w.cwd, limit = 3 })) do
+          local sid = t.session_id or t.id
+          if sid and not seen[sid] then
+            seen[sid] = true
+            rows[#rows + 1] = {
+              harness = t.harness, session_id = sid, atuin_id = t.id, cwd = t.cwd, title = t.summary,
+              match = "guess", guess_from = w.window_label ~= "" and w.window_label or w.session_label,
+            }
+          end
+        end
+      end
+    end
+  end
+
+  local out = {}
+  for _, r in ipairs(rows) do
+    local link = by_chat[r.session_id]
+    r.link = link
+    if link then
+      r.open = link.open == true
+      local names = {}
+      for _, n in ipairs(link.names or {}) do
+        if n ~= r.title then names[#names + 1] = n end
+      end
+      r.rex_names = names
+    elseif r.open == nil then
+      r.open = recently_updated(r.updated_at)
+    end
+    local keep = true
+    if f.agent and not contains(r.harness, f.agent) then keep = false end
+    if keep and f.host and not contains(M.host_label(cfg, r), f.host) and not contains(r.host, f.host) then keep = false end
+    if keep and f.here and not (under(r.cwd, cwd) or under(link and link.start_cwd, cwd)) then keep = false end
+    if keep and f.open and not r.open then keep = false end
+    if keep and f.closed and r.open then keep = false end
+    if keep then out[#out + 1] = r end
+  end
+  table.sort(out, function(a, b)
+    if (a.match == "guess") ~= (b.match == "guess") then return b.match == "guess" end
+    return tostring(a.updated_at or "") > tostring(b.updated_at or "")
+  end)
+  return out, source, nil
+end
+
+-- Where a chat started: the link's record, else its first message's folder.
+-- (Atuin's own cwd, and `atuin resume`, use the LAST folder the chat's shell used.)
+function M.start_dir(cfg, row)
+  if row.link and row.link.start_cwd and row.link.start_cwd ~= "" then return row.link.start_cwd end
+  if row.start_cwd then return row.start_cwd end
+  local out = atuin.exec({ cfg.atuin_bin, "threads", "show", row.atuin_id or row.session_id, "--style", "json" })
+  local doc = out and decode(out)
+  if type(doc) == "table" then
+    for _, m in ipairs(doc.messages or {}) do
+      if type(m) == "table" and type(m.cwd) == "string" and m.cwd ~= "" then return m.cwd end
+    end
+  end
+  return row.cwd
+end
+
+-- Runs in the new pane, never on Rex's event loop: Atuin may restore the thread
+-- from sync. A copy sync hasn't caught up with (a chat still running elsewhere)
+-- refuses a plain resume, so fall back to --as-is. Atuin's command starts with
+-- `cd -- <last folder> &&`; the pane already starts in the chat's start folder,
+-- so only the agent command after the last " && " runs, and only if it is plain
+-- words starting with a known agent.
+M.RESUME_SCRIPT = [=[
+out=$("$1" resume --print "$2" 2>/dev/null) || out=$("$1" resume --print --as-is "$2") || exit $?
+cmd=$(printf '%s\n' "$out" | tail -n 1)
+cmd=${cmd##*' && '}
+case "$cmd" in
+  ''|*[!A-Za-z0-9_./:@%+=,\ -]*) echo "rex-atuin: unexpected resume command from atuin: $cmd" >&2; exit 1 ;;
+esac
+case "${cmd%% *}" in
+  claude|codex|grok|opencode|agy|antigravity|pi|copilot|hermes|kiro|omp|vibe|gemini) ;;
+  *) echo "rex-atuin: unexpected resume command from atuin: $cmd" >&2; exit 1 ;;
+esac
+eval "exec $cmd"
+]=]
+
+function M.resume_argv(cfg, row)
+  return { "/bin/sh", "-c", M.RESUME_SCRIPT, "rex-atuin", cfg.atuin_bin, row.atuin_id or row.session_id }
+end
+
+function M.dir_exists(dir)
+  if type(dir) ~= "string" or dir == "" then return false end
+  if type(rex) == "table" and rex.exec ~= nil then
+    local r = rex.exec({ "/bin/test", "-d", dir }, { timeout = 2 })
+    return r ~= nil and r.ok == true
+  end
+  local ok = os.execute("test -d '" .. dir:gsub("'", "'\\''") .. "'")
+  return ok == true or ok == 0
+end
+
+-- Picker text for a row: the Atuin title, plus the Rex names when they differ.
+function M.item(cfg, r)
+  local title = trim((r.title and r.title ~= "" and r.title) or r.preview or r.session_id):gsub("%s+", " ")
+  if #title > 80 then title = title:sub(1, 80) end
+  local meta = {}
+  if r.match == "guess" then
+    meta[#meta + 1] = "guess: same folder as Rex window " .. tostring(r.guess_from or "")
+  end
+  if r.rex_names and #r.rex_names > 0 then
+    meta[#meta + 1] = "Rex: " .. table.concat(r.rex_names, " / ")
+  end
+  meta[#meta + 1] = r.harness or "?"
+  meta[#meta + 1] = M.host_label(cfg, r)
+  local home = os.getenv("HOME") or ""
+  local dir = (r.link and r.link.start_cwd) or r.cwd
+  if dir and dir ~= "" then
+    meta[#meta + 1] = (home ~= "" and dir:sub(1, #home) == home) and ("~" .. dir:sub(#home + 1)) or dir
+  end
+  local age = M.age(r.updated_at)
+  if age ~= "" then meta[#meta + 1] = age end
+  meta[#meta + 1] = r.open and "open" or "closed"
+  meta[#meta + 1] = tostring(r.session_id):sub(1, 8)
+  return {
+    id = r.session_id,
+    title = title,
+    subtitle = table.concat(meta, " · "),
+    icon = r.open and "bubble.left.and.bubble.right.fill" or "bubble.left.and.bubble.right",
+  }
+end
+
+return M

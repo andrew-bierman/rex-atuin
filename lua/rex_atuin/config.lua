@@ -8,6 +8,7 @@ M.SETTING_KEYS = {
   "history_limit",
   "exclude_subagents",
   "search_rex_titles",
+  "title_as_rex_label",
 }
 
 M.SETTING_SPECS = {
@@ -79,6 +80,16 @@ M.SETTING_SPECS = {
       { id = "false", title = "false", subtitle = "Search Atuin titles only" },
     },
   },
+  title_as_rex_label = {
+    label = "Chat Title as Rex Label",
+    description = "Name a window after its chat, only where the Rex label is generic (shell, Window 1a2b3c4d)",
+    kind = "enum",
+    icon = "character.cursor.ibeam",
+    choices = {
+      { id = "false", title = "false", subtitle = "Leave Rex labels alone" },
+      { id = "true", title = "true", subtitle = "Replace generic labels with the chat title; never a name a person chose" },
+    },
+  },
 }
 
 local VALID_TARGETS = { split = true, same_pane = true, new_window = true }
@@ -134,7 +145,7 @@ function M.validate_setting(key, raw)
       return nil, "invalid history_limit: " .. tostring(raw) .. " (expected non-negative integer)"
     end
     return math.floor(n), nil
-  elseif key == "exclude_subagents" or key == "search_rex_titles" then
+  elseif key == "exclude_subagents" or key == "search_rex_titles" or key == "title_as_rex_label" then
     if type(raw) == "boolean" then
       return raw, nil
     end
@@ -217,6 +228,10 @@ function M.defaults()
     kv_handoff = false,
     exclude_subagents = true,
     search_rex_titles = true,
+    title_as_rex_label = false, -- name generic Rex windows after their chat
+    chat_bin = "chat", -- dotfiles `chat` helper for chat search when installed; false to use Atuin only
+    chat_days = 30, -- how far back the chat list goes (search reaches further)
+    picker_rows = 400,
     keys = {}, -- e.g. { atuin_switch_harness = "ctrl+alt+a" }
     harness_order = { "claude", "codex", "opencode", "gemini", "agy" },
     harnesses = copy_table(DEFAULT_HARNESSES),

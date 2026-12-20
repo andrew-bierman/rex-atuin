@@ -263,13 +263,6 @@ EOF
     end
     local searched = a.threads_search(cfg, "macos tiling", { limit = 5 })
     assert(#searched == 2 and searched[1].id == "01a275c7-b4b0-70d1-ac6d-f4e7396979ec" and searched[2].id == "thr-search-1", "expected codex title + search JSON decode")
-    _G.rex.ui.pick = function() return "thr-search-1" end
-    local th_q = defined_actions.atuin_threads.run(ctx, { query = "macos tiling", harness = "agy" })
-    assert(th_q.thread_id == "thr-search-1" and th_q.harness == "antigravity", "expected agy normalized to antigravity")
-    assert(last_split.layout.options.command[1] == expected_shell)
-    assert(last_split.layout.options.command[3]:find("antigravity", 1, true), "expected antigravity in command")
-    assert(last_split.layout.options.command[3]:find("thr-search-1", 1, true), "expected thr-search-1 in command")
-
     -- Codex session_index.jsonl title matching + list enrichment
     local codex_hits = a.threads_search(cfg, "explore simple macos tiling", { limit = 5 })
     assert(codex_hits[1] and codex_hits[1].id == "01a275c7-b4b0-70d1-ac6d-f4e7396979ec", "expected codex session_index hit first")
@@ -298,72 +291,11 @@ EOF
     assert(default_actions.atuin_threads and default_actions.atuin_replay and default_actions.atuin_runbooks and default_actions.atuin_settings, "expected 4 native actions")
     assert(not default_actions.atuin_resume and not default_actions.atuin_switch_harness and not default_actions.atuin_switch_profile and not default_actions.atuin_handoff, "expected non-native/kv_handoff actions hidden by default")
 
-    -- search_rex_titles: match live Rex window label -> workspace threads when enabled, skip when disabled
-    local orig_call2, orig_exec2, orig_decode2, orig_pick3 = _G.rex.call, _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick
-    local orig_session = _G.rex.session
-    _G.rex.call = function(method, args)
-      if method == "session.list" then
-        return { sessions = { { session_id = "ses-1", label = "General" } } }
-      elseif method == "com.superlogical.terminal.process" and args.block_id == "blk-tiles" then
-        return { foreground = { cwd = "/tmp/tiles-repo" } }
-      end
-      return orig_call2(method, args)
-    end
-    _G.rex.session = {
-      new_split = orig_session.new_split,
-      new_window = orig_session.new_window,
-      view = function()
-        return { label = "General", windows = { { window_id = "win-tiles", label = "Tiles · Codex", focused_block_id = "blk-tiles" } } }
-      end,
-    }
-    _G.rex.exec = setmetatable({}, {
-      __call = function(_, argv)
-        if argv[2] == "threads" and argv[3] == "search" then
-          return { ok = true, code = 0, stdout = "empty-search", stderr = "" }
-        elseif argv[2] == "threads" and argv[3] == "list" then
-          return { ok = true, code = 0, stdout = "tiles-list", stderr = "" }
-        end
-        return orig_exec2(argv)
-      end,
-    })
-    _G.rex.json.decode = function(s)
-      if s == "empty-search" then return {} end
-      if s == "tiles-list" then
-        return { { atuin_id = "thr-rex-title", harness = "codex", message_count = 3, cwd = "/tmp/tiles-repo", preview = "rex title match" } }
-      end
-      return orig_decode2(s)
-    end
-    _G.rex.ui.pick = function() return "thr-rex-title" end
-    local res_rex_on = default_actions.atuin_threads.run(ctx, { query = "Tiles Codex", harness = "agy" })
-    assert(res_rex_on.thread_id == "thr-rex-title", "expected Rex window title match when search_rex_titles=true")
-    cfg_default._base.search_rex_titles = false
-    cfg_default.search_rex_titles = false
-    local res_rex_off = default_actions.atuin_threads.run(ctx, { query = "Tiles Codex", harness = "agy" })
-    assert(res_rex_off.message and res_rex_off.message:find("no matching Atuin threads", 1, true), "expected no Rex title match when search_rex_titles=false")
-    _G.rex.call, _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick, _G.rex.session = orig_call2, orig_exec2, orig_decode2, orig_pick3, orig_session
-
-    -- detect_current_pane_thread via program_resume_records puts running thread at items[1]
-    local orig_call3, orig_pick4 = _G.rex.call, _G.rex.ui.pick
-    _G.rex.call = function(method, args)
-      if method == "com.superlogical.terminal.program_resume_records" then
-        return { records = { { program = "codex", uuid = "01a275c7-b4b0-70d1-ac6d-f4e7396979ec" } } }
-      end
-      return orig_call3(method, args)
-    end
-    local first_pick_item = nil
-    local pick_seq = { "01a275c7-b4b0-70d1-ac6d-f4e7396979ec", "antigravity" }
-    _G.rex.ui.pick = function(spec)
-      if not first_pick_item and spec.items then first_pick_item = spec.items[1] end
-      return table.remove(pick_seq, 1)
-    end
-    local cur_res = default_actions.atuin_threads.run(ctx, {})
-    assert(first_pick_item and first_pick_item.id == "01a275c7-b4b0-70d1-ac6d-f4e7396979ec", "expected running pane thread at items[1]")
-    assert(first_pick_item.title == "Explore simple macOS tiling" and first_pick_item.subtitle:find("Current pane", 1, true), "expected Current pane subtitle and Codex title")
-    assert(cur_res.thread_id == "01a275c7-b4b0-70d1-ac6d-f4e7396979ec" and cur_res.harness == "antigravity")
-    _G.rex.call, _G.rex.ui.pick = orig_call3, orig_pick4
-
     print("LUA_UNIT_OK")
   '
+
+  "$LUA_BIN" "$ROOT/tests/resume_unit.lua" "$ROOT" "$FAKE_BIN/resume-unit" | tail -n 1
+  bash "$ROOT/tests/resume_script.sh" "$ROOT" "$FAKE_BIN/resume-script"
 
   HOME="$FAKE_BIN/home" REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
     package.path = "'"$ROOT"'/lua/?.lua;" .. package.path
