@@ -247,7 +247,7 @@ _G.rex = {
 
 os.execute("mkdir -p '" .. SCRATCH .. "'")
 -- Like the Rex runtime: no io.popen inside the plugin.
-io.popen = function() error("io.popen is not available in Rex", 2) end
+rawset(io, "popen", function() error("io.popen is not available in Rex", 2) end)
 local LINKS = SCRATCH .. "/links.jsonl"
 os.remove(LINKS)
 local links = require("rex_atuin.links")

@@ -370,12 +370,14 @@ for _, it in ipairs(thread_pick_items or {}) do
     has_collapsed_title = true
   end
 end
-check("atuin_threads JSON + multi-line preview collapsed + resume",
+check("atuin_threads JSON + multi-line preview collapsed + resume in start folder",
   th_run.thread_id == "thr-e2e-1"
   and has_collapsed_title
   and last_split and last_split.layout.options.command[1] == expected_shell
   and last_split.layout.options.command[2] == "-lc"
-  and last_split.layout.options.command[3]:find("'threads' 'resume' 'thr-e2e-1'", 1, true))
+  and last_split.layout.options.command[3]:find("resume --print", 1, true)
+  and last_split.layout.options.command[3]:find("'rex-atuin' 'atuin' 'thr-e2e-1'", 1, true)
+  and last_split.layout.options.cwd == demo_dir)
 
 reset_ui()
 pick_queue = { "thr-e2e-1", "__fork__" }

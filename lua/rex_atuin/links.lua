@@ -115,7 +115,7 @@ end
 
 function M.save(records, path)
   local j = json()
-  if not j then return nil, "rex.json unavailable" end
+  if not j or j.encode == nil then return nil, "rex.json unavailable" end
   path = path or M.path()
   local dir = path:match("^(.*)/[^/]+$")
   if dir and dir ~= "" and type(rex) == "table" and rex.exec ~= nil then

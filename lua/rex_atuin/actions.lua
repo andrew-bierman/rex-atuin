@@ -887,7 +887,7 @@ end
         })
         label_generic_windows(cfg, blocks, recs, rows)
         local by_id, items = {}, {}
-        local cur, likely
+        local cur, likely = nil, {}
         if query == "" and not filters.here and not filters.open and not filters.closed and not filters.agent and not filters.host then
           cur, likely = current_chat(cfg, ctx, cwd, recs, rows)
           if cur then
@@ -911,6 +911,10 @@ end
           items[#items + 1] = { id = "__closed__", title = "Closed", subtitle = "Chats with no open pane", icon = "stop.circle" }
           items[#items + 1] = { id = "__agent__", title = "Agent...", subtitle = "Only one agent's chats", icon = "person.crop.circle" }
           items[#items + 1] = { id = "__host__", title = "Machine...", subtitle = "Only one machine's chats", icon = "desktopcomputer" }
+        end
+        local unfiltered = query == "" and not filters.here and not filters.open and not filters.closed and not filters.agent and not filters.host
+        if #rows == 0 and unfiltered and not cur and #likely == 0 then
+          return { message = (ferr and tostring(ferr)) or "no captured Atuin threads found" }
         end
         if #rows == 0 and #items == 0 then
           return { message = (query ~= "" and ("no matching chats for: " .. query)) or (ferr and tostring(ferr)) or "no chats found" }
