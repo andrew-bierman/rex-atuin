@@ -72,12 +72,12 @@ M.SETTING_SPECS = {
   },
   search_rex_titles = {
     label = "Search Rex Titles",
-    description = "Match Rex session and window titles alongside Atuin thread titles",
+    description = "Also offer, labelled as a guess, chats in the folder of a live Rex window whose name matches but whose pane reports no chat",
     kind = "enum",
     icon = "macwindow",
     choices = {
-      { id = "true", title = "true", subtitle = "Search both Atuin and Rex titles" },
-      { id = "false", title = "false", subtitle = "Search Atuin titles only" },
+      { id = "true", title = "true", subtitle = "Offer guesses from matching live Rex windows" },
+      { id = "false", title = "false", subtitle = "No guesses; linked Rex names still match" },
     },
   },
   title_as_rex_label = {

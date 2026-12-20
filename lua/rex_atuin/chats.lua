@@ -207,11 +207,16 @@ function M.lookup(cfg, id)
 end
 
 -- This machine's Atuin host ID (threads carry the host they ran on).
+-- A machine with no local threads has none to read; remember that for a few
+-- minutes so the picker doesn't run atuin once per row.
+local LOCAL_HOST_RETRY = 300
 function M.local_host(cfg)
   if cfg._local_host then return cfg._local_host end
+  if cfg._local_host_missing_at and os.time() - cfg._local_host_missing_at < LOCAL_HOST_RETRY then return nil end
   local out = atuin.exec({ cfg.atuin_bin, "threads", "list", "--this-host", "--limit", "1", "--style", "json" })
   local rows = out and rows_from(out) or {}
   cfg._local_host = rows[1] and rows[1].host or nil
+  cfg._local_host_missing_at = (not cfg._local_host) and os.time() or nil
   return cfg._local_host
 end
 
@@ -373,20 +378,38 @@ end
 
 -- Runs in the new pane, never on Rex's event loop: Atuin may restore the thread
 -- from sync. A copy sync hasn't caught up with (a chat still running elsewhere)
--- refuses a plain resume, so fall back to --as-is. Atuin's command starts with
--- `cd -- <last folder> &&`; the pane already starts in the chat's start folder,
--- so only the agent command after the last " && " runs, and only if it is plain
--- words starting with a known agent.
+-- refuses a plain resume with "this copy has messages sync hasn't got"; only that
+-- refusal falls back to --as-is. Any other failure shows Atuin's error and keeps
+-- the pane open until Enter, so the reason stays on screen. Atuin's command
+-- starts with `cd -- <last folder> &&`; the pane already starts in the chat's
+-- start folder, so only the agent command after the last " && " runs, and only
+-- if it is plain words starting with a known agent.
 M.RESUME_SCRIPT = [=[
-out=$("$1" resume --print "$2" 2>/dev/null) || out=$("$1" resume --print --as-is "$2") || exit $?
+fail() {
+  echo "rex-atuin: $*" >&2
+  if [ -t 0 ]; then printf 'Press Enter to close this pane. ' >&2; read -r _ || :; fi
+  exit 1
+}
+errdir=${XDG_CACHE_HOME:-$HOME/.cache}/rex-atuin
+mkdir -p "$errdir" 2>/dev/null
+errf=$errdir/resume.$$.err
+if out=$("$1" resume --print "$2" 2>"$errf"); then
+  rm -f "$errf"
+elif grep -qF "messages sync hasn't got" "$errf" 2>/dev/null; then
+  rm -f "$errf"
+  out=$("$1" resume --print --as-is "$2") || fail "atuin resume --as-is failed"
+else
+  cat "$errf" >&2 2>/dev/null; rm -f "$errf"
+  fail "atuin resume failed"
+fi
 cmd=$(printf '%s\n' "$out" | tail -n 1)
 cmd=${cmd##*' && '}
 case "$cmd" in
-  ''|*[!A-Za-z0-9_./:@%+=,\ -]*) echo "rex-atuin: unexpected resume command from atuin: $cmd" >&2; exit 1 ;;
+  ''|*[!A-Za-z0-9_./:@%+=,\ -]*) fail "unexpected resume command from atuin: $cmd" ;;
 esac
 case "${cmd%% *}" in
   claude|codex|grok|opencode|agy|antigravity|pi|copilot|hermes|kiro|omp|vibe|gemini) ;;
-  *) echo "rex-atuin: unexpected resume command from atuin: $cmd" >&2; exit 1 ;;
+  *) fail "unexpected resume command from atuin: $cmd" ;;
 esac
 eval "exec $cmd"
 ]=]
@@ -434,5 +457,7 @@ function M.item(cfg, r)
     icon = r.open and "bubble.left.and.bubble.right.fill" or "bubble.left.and.bubble.right",
   }
 end
+
+M.recently_updated = recently_updated
 
 return M

@@ -708,14 +708,20 @@ function M.define(cfg)
 local function current_chat(plugin_cfg, ctx, cwd, recs, rows)
   if not ctx or not ctx.block_id then return nil, {} end
   local mine = links.for_block(recs, ctx.block_id)
-  if mine[1] and mine[1].open then
+  -- A reused pane has several links; the open one is what it runs now, wherever
+  -- it sits in the file (a chat the pane returns to keeps its old record).
+  local exact
+  for _, rec in ipairs(mine) do
+    if rec.open then exact = rec; break end
+  end
+  if exact then
     local row = nil
     for _, r in ipairs(rows) do
-      if r.session_id == mine[1].chat_id then row = r; break end
+      if r.session_id == exact.chat_id then row = r; break end
     end
-    row = row or chats.lookup(plugin_cfg, mine[1].chat_id)
+    row = row or chats.lookup(plugin_cfg, exact.chat_id)
     if row then
-      row.link, row.open = mine[1], true
+      row.link, row.open = exact, true
       return row, {}
     end
   end
@@ -813,15 +819,15 @@ end
     description = "Find a chat by title, Rex name, ID, folder, agent, machine or conversation words, then go to its open pane or resume it in its start folder.",
     keywords = "atuin resume threads chats continue fork search ai agent agy codex claude grok opencode pi",
     args = {
-      id = "string?", target = "string?", harness = "string?", query = "string?", fork = "boolean?",
+      id = "string?", target = "string?", harness = "string?", query = "string?", fork = "boolean?", as_is = "boolean?",
       agent = "string?", host = "string?", here = "boolean?", open = "boolean?", closed = "boolean?",
       current = "boolean?", workspace = "string?", limit = "integer?",
     },
     run = function(ctx, args)
       sync_settings(cfg)
       local cwd = pane_cwd(ctx)
-      local blocks = links.blocks()
-      local ok_sweep, recs = pcall(links.sweep, { blocks = blocks })
+      local blocks, complete = links.blocks()
+      local ok_sweep, recs = pcall(links.sweep, { blocks = blocks, complete = complete })
       if not ok_sweep or type(recs) ~= "table" then recs = links.load() end
       local by_chat = links.by_chat(recs)
 
@@ -833,7 +839,8 @@ end
 
       local function attach(row)
         row.link = row.link or by_chat[row.session_id]
-        if row.link then row.open = row.link.open == true end
+        if row.link then row.open = row.link.open == true
+        elseif row.open == nil then row.open = chats.recently_updated(row.updated_at) end
         return row
       end
 
@@ -1000,8 +1007,9 @@ end
         local other = ctx and ctx.session_id and link.rex_session_id ~= ctx.session_id
         -- Another session's blocks need this connection attached to it for the call.
         if other then pcall(rex.call, "session.attach", { session_id = link.rex_session_id }) end
-        local _, ferr = rex.call("session.focus_block", { session_id = link.rex_session_id, block_id = link.block_id })
+        local fok, _, ferr = pcall(rex.call, "session.focus_block", { session_id = link.rex_session_id, block_id = link.block_id })
         if other then pcall(rex.call, "session.detach", { session_id = link.rex_session_id }) end
+        if not fok then ferr = _ end
         if ferr then error(ferr, 0) end
         local msg = "chat is open; focused its pane"
         if where then
@@ -1010,22 +1018,40 @@ end
         return { thread_id = chosen_row.session_id, focused_block = link.block_id, session_id = link.rex_session_id, message = msg }
       end
 
+      -- Changed in the last few minutes and no Rex pane is linked to it: it may still be
+      -- running somewhere Rex can't see, and resuming would start a second copy.
+      if not do_fork and not dest_harness and not args.as_is and chosen_row.open and not link then
+        return {
+          thread_id = chosen_row.session_id,
+          message = "this chat changed " .. chats.age(chosen_row.updated_at)
+            .. " ago and no Rex pane is linked to it, so it may still be running; run Resume again with as_is=true to resume it anyway",
+        }
+      end
+
       -- It ran on another machine: resume it there.
       local here_host = chats.local_host(cfg)
       if not dest_harness and not do_fork and here_host and chosen_row.host and chosen_row.host ~= here_host then
         local label = chats.host_label(cfg, chosen_row)
-        return {
-          thread_id = chosen_row.session_id,
-          host = label,
-          message = "this chat ran on " .. label .. "; resume it there",
-          command = "rex -S " .. label .. " run -- atuin resume " .. chosen_row.session_id,
-        }
+        local out = { thread_id = chosen_row.session_id, host = label }
+        local sid = tostring(chosen_row.session_id or "")
+        if chosen_row.host_label and label:match("^[%w][%w%-_.]*$") and sid:match("^[%w][%w%-_:.]*$") then
+          out.message = "this chat ran on " .. label .. "; resume it there"
+          -- Both words were checked against plain-ID characters above, so the line is safe to paste.
+          out.command = "rex -S " .. label .. " run -- atuin resume " .. sid
+        else
+          -- Without the `chat` helper only Atuin's host ID is known, not a Rex server name.
+          out.message = "this chat ran on another machine (Atuin host " .. tostring(chosen_row.host)
+            .. "); run `atuin resume " .. tostring(chosen_row.session_id) .. "` there"
+        end
+        return out
       end
 
       local dir = chats.start_dir(cfg, chosen_row)
       local note
       if not chats.dir_exists(dir) then
-        note = "start folder " .. tostring(dir) .. " no longer exists; resumed in " .. tostring(cwd)
+        if type(dir) == "string" and dir ~= "" then
+          note = "start folder " .. dir .. " no longer exists; resumed in " .. tostring(cwd)
+        end
         dir = cwd
       end
       local argv

@@ -122,15 +122,25 @@ function M.save(records, path)
     rex.exec({ "/bin/mkdir", "-p", dir }, { timeout = 5 })
   end
   local start = math.max(1, #records - MAX_RECORDS + 1)
-  local tmp = path .. ".tmp"
+  -- A temp name per writer: the recorder and Atuin: Resume can save at the same time.
+  local tmp = string.format("%s.%d.%s.tmp", path, os.time(), (tostring({}):match("0x(%x+)") or tostring(math.random(1, 1e9))))
   local fh, err = io.open(tmp, "w")
   if not fh then return nil, err end
+  local wok, werr = true, nil
   for i = start, #records do
-    fh:write(j.encode(records[i]), "\n")
+    wok, werr = fh:write(j.encode(records[i]), "\n")
+    if not wok then break end
   end
-  fh:close()
+  local cok, cerr = fh:close()
+  if not wok or not cok then
+    os.remove(tmp)
+    return nil, werr or cerr or "write failed"
+  end
   local ok, rerr = os.rename(tmp, path)
-  if not ok then return nil, rerr end
+  if not ok then
+    os.remove(tmp)
+    return nil, rerr
+  end
   return true
 end
 
@@ -152,15 +162,25 @@ local function records_for(session_id, block_id)
   return nil
 end
 
+-- The program in a block's foreground ("codex", "bash", ...), or nil.
+local function foreground_program(session_id, block_id)
+  local ok, p = pcall(rex.call, TERMINAL .. ".process", { session_id = session_id, block_id = block_id })
+  local fg = ok and type(p) == "table" and p.foreground
+  local name = type(fg) == "table" and (fg.name or fg.argv0 or fg.path) or nil
+  return name and tostring(name):match("([^/]+)$") or nil
+end
+
 -- Every block Rex shows, with the resume records each one holds:
 -- { session_id, session_label, window_id, window_label, block_id, block_label, records }.
 -- A plugin action or `rex do` script can only read sessions its connection is
 -- attached to, so other sessions are attached for the read and detached after.
+-- The second result is false when a session could not be read, so the list is partial.
 function M.blocks()
   local out = {}
-  if type(rex) ~= "table" or rex.call == nil then return out end
+  if type(rex) ~= "table" or rex.call == nil then return out, false end
   local ok_ls, ls = pcall(rex.call, "session.list", {})
-  if not ok_ls or type(ls) ~= "table" then return out end
+  if not ok_ls or type(ls) ~= "table" then return out, false end
+  local complete = true
   for _, s in ipairs(ls.sessions or ls) do
     local sid = s.session_id or s.id
     if sid then
@@ -185,15 +205,18 @@ function M.blocks()
                 block_id = b.block_id,
                 block_label = b.label,
                 records = records_for(sid, b.block_id),
+                program = foreground_program(sid, b.block_id),
               }
             end
           end
         end
+      else
+        complete = false
       end
       if attached then pcall(rex.call, "session.detach", { session_id = sid }) end
     end
   end
-  return out
+  return out, complete
 end
 
 -- The chat a block runs, from Rex's resume records: harness, id, start cwd, source.
@@ -212,15 +235,17 @@ end
 
 -- Agents that report no resume record (Codex, Grok, OpenCode today): the session
 -- variable an agent passed to its child processes, read with one ps call.
--- Returns block_id -> { harness, chat_id, source }.
+-- Returns block_id -> { harness, chat_id, source }, and false as a second
+-- result when ps could not be read.
 function M.chats_from_env(blocks)
   local out = {}
-  if type(rex) ~= "table" or rex.exec == nil or #blocks == 0 then return out end
+  if #blocks == 0 then return out, true end
+  if type(rex) ~= "table" or rex.exec == nil then return out, false end
   local want = {}
   for _, b in ipairs(blocks) do want[b.block_id] = true end
   -- BSD-style "e" adds each process's environment after its command (Linux procps and macOS).
   local r = rex.exec({ "/bin/ps", "-A", "-ww", "-o", "args=", "e" }, { timeout = 5 })
-  if not r or not r.ok then return out end
+  if not r or not r.ok then return out, false end
   for line in (r.stdout or ""):gmatch("[^\n]+") do
     local blk = line:match("%f[%w_]REX_BLOCK=(%S+)")
     if blk and want[blk] and not out[blk] then
@@ -233,7 +258,7 @@ function M.chats_from_env(blocks)
       end
     end
   end
-  return out
+  return out, true
 end
 
 -- This machine's short name. Rex has no io.popen, so ask uname through rex.exec.
@@ -257,7 +282,9 @@ function M.sweep(opts)
   opts = opts or {}
   local path = opts.path or M.path()
   local records = opts.records or M.load(path)
-  local blocks = opts.blocks or M.blocks()
+  local blocks, complete = opts.blocks, opts.complete
+  if not blocks then blocks, complete = M.blocks() end
+  if complete == nil then complete = true end
   local env_chats = opts.env_chats
   local now = opts.now or now_iso()
   local host = opts.host or hostname()
@@ -278,10 +305,35 @@ function M.sweep(opts)
       missing[#missing + 1] = blk
     end
   end
-  if env_chats == nil then env_chats = M.chats_from_env(missing) end
+  local env_ok = true
+  if env_chats == nil then env_chats, env_ok = M.chats_from_env(missing) end
+  -- Blocks whose chat could not be checked this round keep their links as they were.
+  local unchecked = {}
+  if not env_ok then
+    for _, blk in ipairs(missing) do unchecked[blk.block_id] = true end
+  end
   for _, blk in ipairs(missing) do
     local chat = env_chats[blk.block_id]
     if chat then found[#found + 1] = { blk = blk, chat = chat } end
+  end
+  -- Codex, Grok and OpenCode pass their session variable only to the commands they
+  -- run, so an idle agent shows none. Keep its link open while the same agent is
+  -- still the pane's foreground program.
+  local env_found = {}
+  for _, f in ipairs(found) do env_found[f.blk.block_id] = true end
+  for _, blk in ipairs(missing) do
+    local harness = blk.program and M.PROGRAM_HARNESS[blk.program]
+    if not env_found[blk.block_id] and harness then
+      for i = #records, 1, -1 do
+        local rec = records[i]
+        if rec.block_id == blk.block_id and rec.open and rec.harness == harness
+          and type(rec.source) == "string" and rec.source:match("^env:") then
+          unchecked[blk.block_id] = true
+          rec.last_seen = now
+          break
+        end
+      end
+    end
   end
 
   for _, f in ipairs(found) do
@@ -315,14 +367,33 @@ function M.sweep(opts)
     open_now[key] = true
   end
 
-  for _, rec in ipairs(records) do
-    if rec.open and not open_now[rec.block_id .. "|" .. rec.chat_id] then
-      rec.open = false
-      rec.closed_at = now
+  -- A partial scan (a session or ps that could not be read) is no proof a pane closed.
+  if complete then
+    for _, rec in ipairs(records) do
+      if rec.open and not open_now[rec.block_id .. "|" .. rec.chat_id] and not unchecked[rec.block_id] then
+        rec.open = false
+        rec.closed_at = now
+      end
     end
   end
 
-  if opts.save ~= false then M.save(records, path) end
+  if opts.save ~= false then
+    -- Another writer (the recorder or a second Resume) may have saved since we loaded:
+    -- keep the links it added.
+    if not opts.records then
+      for _, rec in ipairs(M.load(path)) do
+        local key = rec.block_id .. "|" .. rec.chat_id
+        if not by_key[key] then
+          records[#records + 1] = rec
+          by_key[key] = rec
+        end
+      end
+    end
+    local ok, err = M.save(records, path)
+    if not ok and type(rex) == "table" and rex.log ~= nil then
+      rex.log("rex-atuin: could not save links: " .. tostring(err))
+    end
+  end
   return records
 end
 

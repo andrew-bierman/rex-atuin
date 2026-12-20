@@ -22,12 +22,14 @@ case "\$mode:\$*" in
   plain:*) echo "restored the thread from sync" >&2; echo "cd -- '/last dir' && claude --resume abc-123" ;;
   evil:*) echo "cd -- /x && claude --resume abc && rm -rf \\\$HOME; echo pwned" ;;
   plainevil:*) echo "cd -- /x && claude --resume abc && touch $DIR/pwned-file" ;;
+  broken:*--as-is*) echo "cd -- /x && claude --resume abc-123" ;;
+  broken:*) echo "Error: could not reach the sync server" >&2; exit 1 ;;
 esac
 FAKE
   chmod +x "$DIR/bin/atuin"
 }
 
-run() { (cd "$DIR/start" && PATH="$DIR/bin:$PATH" /bin/sh -c "$SCRIPT" rex-atuin "$DIR/bin/atuin" abc-123 2>&1) || true; }
+run() { (cd "$DIR/start" && XDG_CACHE_HOME="$DIR/cache" PATH="$DIR/bin:$PATH" /bin/sh -c "$SCRIPT" rex-atuin "$DIR/bin/atuin" abc-123 </dev/null 2>&1) || true; }
 
 fake_atuin live
 out="$(run)"
@@ -36,6 +38,12 @@ case "$out" in *"agent args: --resume abc-123 | pwd: $DIR/start"*) ;; *) echo "l
 fake_atuin plain
 out="$(run)"
 case "$out" in *"agent args: --resume abc-123 | pwd: $DIR/start"*) ;; *) echo "plain resume: expected agent in start folder, got: $out" >&2; exit 1 ;; esac
+
+fake_atuin broken
+out="$(run)"
+case "$out" in *"could not reach the sync server"*"rex-atuin: atuin resume failed"*) ;; *) echo "other failure: expected Atuin's error and no --as-is, got: $out" >&2; exit 1 ;; esac
+case "$out" in *"agent args"*) echo "other failure: --as-is fallback ran: $out" >&2; exit 1 ;; esac
+if ls "$DIR/cache/rex-atuin/"*.err >/dev/null 2>&1; then echo "resume left its error file behind" >&2; exit 1; fi
 
 fake_atuin evil
 out="$(run)"
