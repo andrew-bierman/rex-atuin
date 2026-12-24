@@ -384,7 +384,8 @@ pass "atuin_threads interactive fork passes --fork"
 # 12. atuin_settings interactive reset deletes KV key and restores init.lua defaults
 sr="$(run_action "reset" "" atuin_settings)"
 jq -e '.reset == true and .settings.split_direction == "horizontal" and .settings.split_ratio == 0.5 and .settings.history_limit == 8 and .settings.exclude_subagents == true' <<< "$sr" >/dev/null
-if "$HOME/bin/atuin" kv get --namespace rex-atuin settings/overrides >/dev/null 2>&1; then
+# A missing key prints nothing and exits 0, so check the output, not the status.
+if [[ -n "$("$HOME/bin/atuin" kv get --namespace rex-atuin settings/overrides)" ]]; then
   echo "Expected settings/overrides to be deleted after reset" >&2
   exit 1
 fi
