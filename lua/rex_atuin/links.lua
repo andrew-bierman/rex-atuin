@@ -162,16 +162,43 @@ local function records_for(session_id, block_id)
   return nil
 end
 
--- The program in a block's foreground ("codex", "bash", ...), or nil.
-local function foreground_program(session_id, block_id)
+-- The program a Rex process entry runs ("codex", "bash", ...), or nil. Rex says to use
+-- the first of script, argv0 and name; an executable's own name can be a version
+-- ("antigravity.179.old") or an interpreter ("node"), so prefer whichever names an agent.
+function M.program_name(proc)
+  if type(proc) ~= "table" then return nil end
+  local first
+  for _, field in ipairs({ "script", "argv0", "name" }) do
+    local v = proc[field]
+    local base = type(v) == "string" and v:match("([^/]+)$") or nil
+    if base then
+      base = base:gsub("^%-", ""):gsub("%.[cm]?js$", "")
+      if M.PROGRAM_HARNESS[base] then return base end
+      first = first or base
+    end
+  end
+  return first
+end
+
+-- A login shell waiting at its prompt: argv0 is "-zsh" and it is the process the
+-- terminal started. Anything less certain (sh -c running an agent) is not reported.
+local function at_prompt(p)
+  local fg, child = p.foreground, p.child
+  return type(fg) == "table" and type(child) == "table" and fg.pid ~= nil and fg.pid == child.pid
+    and type(fg.argv0) == "string" and fg.argv0:sub(1, 1) == "-" and fg.script == nil
+end
+
+-- What runs in a block's foreground: program, folder, and whether it is a shell at its prompt.
+local function foreground(session_id, block_id)
   local ok, p = pcall(rex.call, TERMINAL .. ".process", { session_id = session_id, block_id = block_id })
-  local fg = ok and type(p) == "table" and p.foreground
-  local name = type(fg) == "table" and (fg.name or fg.argv0 or fg.path) or nil
-  return name and tostring(name):match("([^/]+)$") or nil
+  if not ok or type(p) ~= "table" then return nil, nil, false end
+  local fg = type(p.foreground) == "table" and p.foreground or {}
+  local cwd = p.cwd or fg.cwd or (type(p.child) == "table" and p.child.cwd) or nil
+  return M.program_name(fg), cwd, at_prompt(p)
 end
 
 -- Every block Rex shows, with the resume records each one holds:
--- { session_id, session_label, window_id, window_label, block_id, block_label, records }.
+-- { session_id, session_label, window_id, window_label, block_id, block_label, records, program, cwd, at_prompt }.
 -- A plugin action or `rex do` script can only read sessions its connection is
 -- attached to, so other sessions are attached for the read and detached after.
 -- The second result is false when a session could not be read, so the list is partial.
@@ -197,6 +224,7 @@ function M.blocks()
         for _, w in ipairs(view.windows) do
           for _, layer in ipairs(w.layers or {}) do
             for _, b in ipairs(layer.blocks or {}) do
+              local program, cwd, prompt = foreground(sid, b.block_id)
               out[#out + 1] = {
                 session_id = sid,
                 session_label = view.label or s.label,
@@ -205,7 +233,9 @@ function M.blocks()
                 block_id = b.block_id,
                 block_label = b.label,
                 records = records_for(sid, b.block_id),
-                program = foreground_program(sid, b.block_id),
+                program = program,
+                cwd = cwd,
+                at_prompt = prompt,
               }
             end
           end
@@ -314,7 +344,8 @@ function M.sweep(opts)
   end
   for _, blk in ipairs(missing) do
     local chat = env_chats[blk.block_id]
-    if chat then found[#found + 1] = { blk = blk, chat = chat } end
+    -- A server the agent left running still carries its variable after the agent exits.
+    if chat and not blk.at_prompt then found[#found + 1] = { blk = blk, chat = chat } end
   end
   -- Codex, Grok and OpenCode pass their session variable only to the commands they
   -- run, so an idle agent shows none. Keep its link open while the same agent is

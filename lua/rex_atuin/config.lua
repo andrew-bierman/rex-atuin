@@ -238,6 +238,13 @@ function M.defaults()
   }
 end
 
+-- Read by the plugin but without a default above.
+local EXTRA_KEYS = { search_limit = true, agent_run_namespace = true }
+
+local function warn(msg)
+  if type(rex) == "table" and rex.log ~= nil then rex.log("warn", "rex-atuin: " .. msg) end
+end
+
 function M.merge(opts)
   local cfg = M.defaults()
   if type(opts) == "table" then
@@ -250,7 +257,11 @@ function M.merge(opts)
         for ak, binding in pairs(v) do
           cfg.keys[ak] = binding
         end
-      elseif v ~= nil then
+      elseif M.SETTING_SPECS[k] then
+        local val, err = M.validate_setting(k, v)
+        if err then warn(err .. "; using " .. tostring(cfg[k])) else cfg[k] = val end
+      else
+        if cfg[k] == nil and not EXTRA_KEYS[k] then warn("unknown option: " .. tostring(k)) end
         cfg[k] = v
       end
     end

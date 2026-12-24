@@ -74,8 +74,7 @@ case "\${1:-}" in
         done
         f="\$(key_file "\$ns" "\$key")"
         if [[ ! -f "\$f" ]]; then
-          echo "key not found" >&2
-          exit 1
+          exit 0 # like the real CLI: nothing printed, no error
         fi
         cat "\$f"
         printf '\n'
@@ -111,9 +110,9 @@ case "\${1:-}" in
     for arg in "\$@"; do
       if [[ "\$arg" = "--exclude-exit" ]]; then failed_only=1; fi
     done
-    printf '1\t2026-12-09 10:00\t1.2s\te2e-replay-cmd test ./...\n'
+    printf '1\t2026-12-09 10:00\t1.2s\te2e-replay-cmd test ./...\0'
     if [[ "\$failed_only" = "0" ]]; then
-      printf '0\t2026-12-09 10:01\t0.2s\tgit status -sb\n'
+      printf '0\t2026-12-09 10:01\t0.2s\tgit status -sb\0'
     fi
     ;;
   scripts)

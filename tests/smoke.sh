@@ -20,8 +20,8 @@ cat > "$FAKE_BIN/atuin" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
   search)
-    printf '1\t2026-12-07 14:00\t1.2s\tgo test ./...\n'
-    printf '0\t2026-12-07 14:01\t0.3s\tgit status -sb\n'
+    printf '1\t2026-12-07 14:00\t1.2s\tgo test ./...\0'
+    printf '0\t2026-12-07 14:01\t0.3s\tgit status -sb\0'
     ;;
   kv)
     case "${2:-}" in
@@ -294,7 +294,10 @@ EOF
     print("LUA_UNIT_OK")
   '
 
-  "$LUA_BIN" "$ROOT/tests/resume_unit.lua" "$ROOT" "$FAKE_BIN/resume-unit" | tail -n 1
+  # An empty CODEX_HOME: never read the real Codex chat titles of whoever runs this.
+  mkdir -p "$FAKE_BIN/no-codex"
+  CODEX_HOME="$FAKE_BIN/no-codex" "$LUA_BIN" "$ROOT/tests/resume_unit.lua" "$ROOT" "$FAKE_BIN/resume-unit" | tail -n 1
+  CODEX_HOME="$FAKE_BIN/no-codex" "$LUA_BIN" "$ROOT/tests/actions_unit.lua" "$ROOT" "$FAKE_BIN/actions-unit" | tail -n 1
   bash "$ROOT/tests/resume_script.sh" "$ROOT" "$FAKE_BIN/resume-script"
 
   HOME="$FAKE_BIN/home" REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
@@ -438,7 +441,7 @@ EOF
           elseif sub == "get" then
             local ns, k = argv[5], argv[6]
             local v = kv_store[ns .. ":" .. k]
-            if not v then return { ok = false, code = 1, stdout = "", stderr = "key not found" } end
+            if not v then return { ok = true, code = 0, stdout = "", stderr = "" } end
             return { ok = true, code = 0, stdout = v .. "\n", stderr = "" }
           elseif sub == "delete" then
             local ns, k = argv[5], argv[6]
@@ -456,7 +459,7 @@ EOF
           end
         elseif argv[2] == "search" or (argv[1] == "/usr/bin/env" and argv[4] == "search") then
           if test_hist_empty then return { ok = true, code = 0, stdout = "", stderr = "" } end
-          return { ok = true, code = 0, stdout = "1\t2026-12-09 10:00\t1.1s\tpytest -q\n", stderr = "" }
+          return { ok = true, code = 0, stdout = "1\t2026-12-09 10:00\t1.1s\tpytest -q\0", stderr = "" }
         elseif argv[2] == "threads" and argv[3] == "list" then
           return { ok = true, code = 0, stdout = "", stderr = "" }
         end
@@ -544,7 +547,7 @@ EOF
     input_queue = { "15" }
     res = defined.atuin_settings.run(ctx, {})
     assert(res.key == "history_limit" and res.value == 15 and cfg.history_limit == 15)
-    assert(last_input_spec.default == "5", "input default should show current history_limit")
+    assert(last_input_spec.value == "5", "input should start with the current history_limit")
 
     -- 4. Fresh setup() on another machine loads saved overrides on top of init.lua defaults
     local cfg2 = plugin.setup({ kv_handoff = true, split_ratio = 0.65, history_limit = 5 })
@@ -593,7 +596,10 @@ EOF
     assert(last_split and last_split.layout.options.exit.on_completion == false, "replay split should keep_open")
     assert(last_split.layout.options.command[2] == "-lc" and last_split.layout.options.command[3] == "pytest -q", "replay split should not double-wrap -lc")
     test_hist_empty = true
-    local rpe = defined.atuin_replay.run(ctx, {})
+    pick_queue = { { nil, "cancelled" } }
+    defined.atuin_replay.run(ctx, {})
+    assert(#last_pick_spec.items == 1 and last_pick_spec.items[1].id == "__search__", "an empty folder must still offer the global search")
+    local rpe = defined.atuin_replay.run(ctx, { global = true })
     assert(rpe.message and rpe.message:find("no matching Atuin history", 1, true), "empty replay message")
 
     print("SETTINGS_UNIT_OK")
