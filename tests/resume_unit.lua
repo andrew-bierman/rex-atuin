@@ -56,8 +56,10 @@ local function decode(s)
           pos = pos + 2
         end
       else
-        out[#out + 1] = c
-        pos = pos + 1
+        -- Copy the whole run up to the next quote or escape, not one byte at a time.
+        local stop = s:find('["\\]', pos) or #s + 1
+        out[#out + 1] = s:sub(pos, stop - 1)
+        pos = stop
       end
     end
     return table.concat(out)
@@ -160,7 +162,8 @@ local ps_out = "/usr/bin/git status REX_BLOCK=blk-B CODEX_THREAD_ID=" .. B.sessi
 
 local ps_fail = false
 
-local calls = { pick = 0, focus = {}, split = {}, labels = {}, exec = {} }
+local calls = { pick = 0, focus = {}, split = {}, labels = {}, exec = {}, write = {} }
+local focus_err
 local pick_script = {}
 local last_items
 
@@ -173,6 +176,14 @@ local function exec(argv)
   local a1, a2, a3 = argv[1], argv[2], argv[3]
   local function ok(out) return { ok = true, code = 0, stdout = out or "", stderr = "" } end
   if a1 == "/bin/sh" and a2 == "-c" and a3 == 'command -v "$1"' then return { ok = false, code = 1, stdout = "", stderr = "" } end
+  if a1 == "/bin/sh" and a3:find("threads show", 1, true) then
+    for _, t in ipairs(threads) do
+      if t.atuin_id == argv[6] or t.session_id == argv[6] then
+        return ok(encode(t) .. "\n" .. encode({ role = "system" }) .. "\n" .. encode({ role = "user", cwd = t.start or t.cwd }) .. "\n")
+      end
+    end
+    return ok("")
+  end
   if a1 == "/bin/test" then return EXISTS[argv[3]] and ok() or { ok = false, code = 1, stdout = "", stderr = "" } end
   if a1 == "/bin/mkdir" then os.execute("mkdir -p '" .. argv[3] .. "'"); return ok() end
   if a1 == "/bin/ps" then
@@ -181,17 +192,18 @@ local function exec(argv)
   end
   if a1 == "atuin-none" then return ok("[]") end
   if a2 == "threads" and a3 == "list" then
-    local this_host, workspace = false, nil
+    local this_host, workspace, limit = false, nil, nil
     for i, x in ipairs(argv) do
       if x == "--this-host" then this_host = true end
       if x == "--workspace" then workspace = argv[i + 1] end
+      if x == "--limit" then limit = tonumber(argv[i + 1]) end
     end
     local out = {}
     for _, t in ipairs(threads) do
       if (not this_host or t.host == HERE) and (not workspace or t.cwd == workspace) then out[#out + 1] = t end
     end
     table.sort(out, function(x, y) return x.updated_at > y.updated_at end)
-    if this_host then out = { out[1] } end
+    for i = #out, (limit or #out) + 1, -1 do out[i] = nil end
     return ok(encode(out))
   end
   if a2 == "threads" and a3 == "search" then
@@ -206,14 +218,6 @@ local function exec(argv)
       if all then out[#out + 1] = { session = t } end
     end
     return ok(encode(out))
-  end
-  if a2 == "threads" and a3 == "show" then
-    for _, t in ipairs(threads) do
-      if t.atuin_id == argv[4] or t.session_id == argv[4] then
-        return ok(encode({ session = t, messages = { { role = "user", cwd = t.start or t.cwd } } }))
-      end
-    end
-    return { ok = false, code = 1, stdout = "", stderr = "not found" }
   end
   return ok("")
 end
@@ -232,7 +236,12 @@ _G.rex = {
       if a.block_id == "blk-P" then return { foreground = { cwd = "/w/proj", name = "claude" } } end
       return { foreground = { cwd = "/w/pane" } }
     end
-    if method == "session.focus_block" then calls.focus[#calls.focus + 1] = a.block_id; return {} end
+    if method == "session.focus_block" then
+      if focus_err then return nil, focus_err end
+      calls.focus[#calls.focus + 1] = a.block_id
+      return {}
+    end
+    if method == "com.superlogical.terminal.write" then calls.write[#calls.write + 1] = a.args.data; return {} end
     if method == "session.set_window_label" then calls.labels[#calls.labels + 1] = a; return {} end
     return {}
   end,
@@ -268,9 +277,11 @@ local cfg = require("rex_atuin.config").merge({ chat_bin = false })
 require("rex_atuin.actions").define(cfg)
 local resume = actions_spec.atuin_threads.run
 local ctx = { session_id = "ses-1", block_id = "blk-here" }
+-- Set an option as init.lua would; each action re-applies synced overrides on top.
+local function option(k, v) cfg[k], cfg._base[k] = v, v end
 
 local function reset()
-  calls.pick, calls.focus, calls.split, calls.labels = 0, {}, {}, {}
+  calls.pick, calls.focus, calls.split, calls.labels, calls.write = 0, {}, {}, {}, {}
   pick_script, last_items = {}, nil
 end
 local function has_item(items, t)
@@ -422,7 +433,7 @@ for _, it in ipairs(last_items or {}) do
   if it.id == PROJ1.session_id and (it.subtitle or ""):find("^guess: same folder as Rex window Harbor dashboard") then guessed = true end
 end
 check("a matching live Rex window offers its folder's chats, labelled as guesses", guessed)
-cfg.search_rex_titles = false
+option("search_rex_titles", false)
 reset()
 local r_off = resume(ctx, { query = "harbor dashboard" })
 local any_guess = false
@@ -430,7 +441,7 @@ for _, it in ipairs(last_items or {}) do
   if (it.subtitle or ""):find("^guess:") then any_guess = true end
 end
 check("search_rex_titles = false offers no window guesses", not any_guess, r_off and r_off.message)
-cfg.search_rex_titles = true
+option("search_rex_titles", true)
 session_view["ses-1"].windows[4].label = "Window 9bb09cb4"
 
 -- A partial scan never marks a live chat closed ------------------------------
@@ -453,22 +464,210 @@ links.sweep({ records = idle, blocks = { { block_id = "blk-z", session_id = "ses
 check("once the pane is back at a shell the link closes", idle[1].open == false)
 
 -- The title-as-label setting is off by default and never renames a chosen name
+-- blk-P's window has a generic label and one chat, so it would be renamed if on.
+records["blk-P"] = { { command = { "claude", "--resume", PROJ1.session_id }, cwd = "/w/proj", chosen = true } }
 reset()
 resume(ctx, {})
 check("labels are left alone by default", #calls.labels == 0)
-cfg.title_as_rex_label = true
-records["blk-P"] = { { command = { "claude", "--resume", PROJ1.session_id }, cwd = "/w/proj", chosen = true } }
+option("title_as_rex_label", true)
 reset()
 resume(ctx, {})
 local touched = {}
 for _, l in ipairs(calls.labels) do touched[l.window_id] = l.label end
 check("a generic label gets the chat title, a chosen one does not", touched["win-proj"] == PROJ1.title and touched["win-plugins"] == nil and touched["win-reuse"] == nil and touched["win-shared"] == nil)
-cfg.title_as_rex_label = false
+option("title_as_rex_label", false)
 
 -- The link file outlives the panes and other tools can read it --------------
 local fh = io.open(LINKS)
 local text = fh and fh:read("*a") or ""
 if fh then fh:close() end
 check("links.jsonl holds block -> chat links with names", text:find('"block_id":"blk-R"', 1, true) ~= nil and text:find("Old name", 1, true) ~= nil)
+
+-- target=same_pane: the pane keeps its own folder, so the typed line must cd --------
+reset()
+local sp = resume(ctx, { id = OLD.session_id, target = "same_pane" })
+check("same_pane resumes in the chat's start folder", sp.mode == "same_pane" and #calls.split == 0
+  and calls.write[1]:find("cd -- '/w/start' && '/bin/sh'", 1, true) == 1 and calls.write[1]:sub(-1) == "\r", calls.write[1])
+reset()
+resume({ session_id = "ses-1", block_id = "blk-P" }, { id = PROJ2.session_id, target = "same_pane" })
+check("same_pane adds no cd when the pane is already there", calls.write[1]:find("'/bin/sh'", 1, true) == 1, calls.write[1])
+
+-- Filters --------------------------------------------------------------------------
+AWAY.host_label = "Andrews-MacBook"
+reset()
+resume(ctx, { host = "Andrews-MacBook" })
+check("a host with capitals matches", has_item(last_items, AWAY) ~= nil and has_item(last_items, OLD) == nil)
+reset()
+pick_script = { "__host__", "Andrews-MacBook" }
+resume(ctx, {})
+check("picking a machine with capitals lists its chats", has_item(last_items, AWAY) ~= nil)
+AWAY.host_label = nil
+reset()
+resume(ctx, { agent = "Claude" })
+check("an agent alias with capitals matches", has_item(last_items, OLD) ~= nil and has_item(last_items, B) == nil)
+local PI = set(20, { harness = "pi" })
+local COPILOT = set(21, { harness = "copilot" })
+reset()
+resume(ctx, { agent = "pi" })
+check("agent pi does not match copilot", has_item(last_items, PI) ~= nil and has_item(last_items, COPILOT) == nil)
+reset()
+resume(ctx, { closed = true })
+check("closed leaves out chats with a live pane", has_item(last_items, OLD) ~= nil and has_item(last_items, LIVE) == nil)
+reset()
+resume(pctx, { here = true })
+check("here leaves out other folders", has_item(last_items, PROJ2) ~= nil and has_item(last_items, OLD) == nil)
+
+-- A busy machine has tens of thousands of chats: the first list is bounded ----------
+local function last_list_limit()
+  for i = #calls.exec, 1, -1 do
+    local c = calls.exec[i]
+    if c[2] == "threads" and c[3] == "list" and not table.concat(c, " "):find("--this-host", 1, true) then
+      return table.concat(c, " "):match("%-%-limit (%d+)")
+    end
+  end
+end
+reset()
+resume(ctx, {})
+check("the unfiltered list asks Atuin for picker_rows chats only", last_list_limit() == "400", last_list_limit())
+reset()
+pick_script = { "__agent__" }
+option("picker_rows", 5)
+threads[1].parent = "p" -- dropped from the page, which must still count as full
+resume(ctx, {})
+threads[1].parent = nil
+local agents = {}
+for _, it in ipairs(last_items) do agents[it.id] = true end
+check("Agent... offers agents from chats past the list's limit", agents.pi and agents.copilot)
+option("picker_rows", 400)
+
+-- A chat that may still be running, picked by hand -----------------------------------
+FRESH.updated_at = iso(2)
+reset()
+pick_script = { FRESH.session_id, "__same__" }
+resume(ctx, {})
+check("picking a maybe-running chat asks first; cancelling starts nothing", #calls.split == 0 and last_items[1].id == "fork")
+reset()
+pick_script = { FRESH.session_id, "__same__", "resume" }
+resume(ctx, {})
+check("resume anyway starts it", #calls.split == 1 and cmdline(calls.split[1]):find("resume --print", 1, true) ~= nil)
+reset()
+pick_script = { FRESH.session_id, "__same__", "fork" }
+resume(ctx, {})
+check("fork starts a copy", #calls.split == 1 and cmdline(calls.split[1]):find("'--fork'", 1, true) ~= nil)
+FRESH.updated_at = iso(40 * 30)
+
+-- An open link whose pane can't be focused --------------------------------------------
+focus_err = "block not found"
+reset()
+local lost = resume(ctx, { id = LIVE.session_id })
+check("a pane that can't be focused is explained, not resumed", #calls.split == 0 and lost.message:find("block not found", 1, true) and lost.message:find("as_is=true", 1, true), lost.message)
+focus_err = nil
+reset()
+resume(ctx, { id = LIVE.session_id, as_is = true })
+check("as_is resumes a chat linked to an open pane", #calls.focus == 0 and #calls.split == 1)
+
+-- An ID prefix several chats share ------------------------------------------------------
+local many = resume(ctx, { id = "1000000" })
+check("an ambiguous ID says how many chats match", many.message:find("chats have an ID starting with 1000000", 1, true) ~= nil, many.message)
+
+-- Panes on another Rex server ------------------------------------------------------------
+local function open_link(block_id)
+  for _, rec in ipairs(links.load()) do
+    if rec.block_id == block_id and rec.open then return true end
+  end
+  return false
+end
+local keep_view = session_view["ses-1"]
+session_view["ses-1"] = { label = "remote", windows = {} }
+resume({ session_id = "ses-1", block_id = "blk-far", server = "studio" }, { current = true })
+check("a remote server's panes do not close this machine's links", open_link("blk-live"))
+session_view["ses-1"] = keep_view
+
+-- What a process entry runs ----------------------------------------------------------------
+check("agent names come from argv0 or script, not a versioned executable or interpreter",
+  links.program_name({ name = "antigravity.1798.old", argv0 = "agy" }) == "agy"
+  and links.program_name({ name = "node", argv0 = "node", script = "/x/bin/codex.js" }) == "codex"
+  and links.program_name({ name = "zsh", argv0 = "-zsh" }) == "zsh")
+
+-- A server Codex left running still carries CODEX_THREAD_ID ----------------------------------
+local left = { { block_id = "blk-B", chat_id = B.session_id, open = true, harness = "codex", names = {}, source = "env:CODEX_THREAD_ID" } }
+links.sweep({ records = left, blocks = { { block_id = "blk-B", session_id = "ses-1", records = {}, program = "bash" } }, save = false })
+check("a shell that may be running the agent keeps the link", left[1].open == true)
+links.sweep({ records = left, blocks = { { block_id = "blk-B", session_id = "ses-1", records = {}, program = "bash", at_prompt = true } }, save = false })
+check("a login shell at its prompt closes the link despite the leftover process", left[1].open == false)
+
+-- Many old links for one Rex name --------------------------------------------------------------
+local dead = {}
+for i = 1, 300 do dead[i] = { block_id = "b" .. i, chat_id = "gone-" .. i, names = { "busy session" } } end
+local function atuin_runs()
+  local n = 0
+  for _, c in ipairs(calls.exec) do
+    if c[2] == "threads" or tostring(c[3]):find("threads show", 1, true) then n = n + 1 end
+  end
+  return n
+end
+local before_dead = atuin_runs()
+chats_mod.find(cfg, "busy session", { links = dead })
+local dead_runs = atuin_runs() - before_dead
+check("300 dead links do not run atuin hundreds of times", dead_runs > 0 and dead_runs <= 45, dead_runs)
+
+-- The link store --------------------------------------------------------------------------------
+local store = SCRATCH .. "/store.jsonl"
+local big = {}
+for i = 1, 2001 do big[i] = { block_id = "b" .. i, chat_id = "c" .. i } end
+assert(links.save(big, store))
+local kept = links.load(store)
+check("the store keeps the newest 2000 links", #kept == 2000 and kept[1].block_id == "b2" and kept[2000].block_id == "b2001")
+assert(links.save({ { block_id = "b1", chat_id = "c1", names = {} } }, store))
+local real_load, loads = links.load, 0
+links.load = function(p)
+  local out = real_load(p)
+  loads = loads + 1
+  -- Another writer saves between this sweep's read and its own save.
+  if loads == 1 then assert(links.save({ { block_id = "b1", chat_id = "c1", names = {} }, { block_id = "b2", chat_id = "c2", names = {} } }, p)) end
+  return out
+end
+links.sweep({ path = store, blocks = {}, env_chats = {} })
+links.load = real_load
+check("a link another writer added during a sweep survives", #links.load(store) == 2)
+
+-- Another session must be attached to be read -----------------------------------------------------
+local real_call, attached, detached = rex.call, false, false
+rex.call = function(method)
+  if method == "session.list" then return { sessions = { { session_id = "ses-2" } } } end
+  if method == "session.attach" then attached = true; return { view = { label = "two", windows = { { window_id = "w2", label = "x", layers = { { blocks = { { block_id = "blk-2" } } } } } } } } end
+  if method == "session.detach" then attached, detached = false, true; return {} end
+  if not attached then return nil, "stream is not attached to session" end
+  if method == "com.superlogical.terminal.process" then return { foreground = { name = "bash", cwd = "/w/two" } } end
+  return {}
+end
+local two, two_complete = links.blocks()
+rex.call = real_call
+check("other sessions are attached for the read, with their folder, then detached",
+  two_complete and #two == 1 and two[1].cwd == "/w/two" and detached and not attached)
+
+-- The `chat` helper --------------------------------------------------------------------------------
+local chat_argv, chat_ok = nil, true
+local ccfg = { atuin_bin = "atuin", chat_bin = "/x/chat", chat_days = 7 }
+local real_exec = rex.exec
+rex.exec = function(argv, o)
+  for _, x in ipairs(argv) do
+    if x == "/x/chat" then
+      chat_argv = table.concat(argv, " ")
+      if not chat_ok then return { ok = false, code = 1, stdout = "", stderr = "boom" } end
+      return { ok = true, code = 0, stdout = encode(OLD) .. "\n" .. encode(B) .. "\n", stderr = "" }
+    end
+  end
+  return real_exec(argv, o)
+end
+local crow, csrc = chats_mod.find(ccfg, "foo agent:codex", { links = {} })
+check("the chat helper gets the words and filters, and its ndjson is read",
+  csrc == "chat" and chat_argv == "/x/chat list --days 7 --agent codex foo" and #crow == 1 and crow[1].session_id == B.session_id, chat_argv)
+chats_mod.find(ccfg, "", { links = {}, cwd = "/w/start", filters = { here = true } })
+check("the chat helper runs in the folder for is:here", chat_argv:find("rex-atuin /w/start /x/chat list --days 7 --here", 1, true) ~= nil, chat_argv)
+chat_ok = false
+crow, csrc = chats_mod.find(ccfg, "lighthouse", { links = {} })
+check("a failing chat helper falls back to Atuin", csrc == "atuin" and #crow == 1)
+rex.exec = real_exec
 
 print(string.format("RESUME_UNIT_OK (%d checks)", passed))

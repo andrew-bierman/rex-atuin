@@ -32,7 +32,7 @@ amber.setup({
         split_ratio = 0.5,
         -- Optional keybindings:
         -- keys = {
-        --   atuin_switch_harness = "ctrl+alt+a",
+        --   atuin_threads = "ctrl+alt+a",
         -- },
       },
     },
@@ -70,6 +70,7 @@ rex do atuin_threads query="miradita codex"     # words combine; agent: host: is
 rex do atuin_threads query=0cdb9339             # an exact ID or unique prefix goes straight to the chat
 rex do atuin_threads current=true               # which chat is this pane? (lists likely ones if unsure)
 rex do atuin_replay failed=true                # browse this directory's failed commands
+rex do atuin_replay query=docker global=true   # search history from every directory and machine
 rex do atuin_runbooks name=deploy-staging      # run a synced Atuin script
 rex do atuin_settings                          # view/update synced settings live (no reload)
 ```
@@ -79,6 +80,7 @@ rex do atuin_settings                          # view/update synced settings liv
 One search box finds a chat by any of: the Atuin title, a Rex session, window or pane name (also after the pane closed), a session or thread ID or a prefix of one, a Rex block ID, the folder or repo, the agent, the machine, and words from the conversation. Words combine, so `miradita codex` or `nucbox talus` narrows to chats matching both. Quick filters are in the picker (This folder, Open now, Closed, Agent..., Machine...) and in the text as `agent:codex`, `host:nucbox`, `is:here`, `is:open`, `is:closed`.
 
 - **Open chats** go to their pane instead of starting a second copy.
+- **Chats that may still be running** (changed in the last 10 minutes with no linked pane, or linked to a pane that can't be focused) ask before resuming: fork, or resume anyway. With `id=`, pass `as_is=true` to resume anyway.
 - **Closed chats** resume in the folder the chat **started** in. Atuin's own `resume` uses the last folder the chat's shell visited. A chat that sync hasn't caught up with is resumed `--as-is`.
 - **Another machine's chats** are not resumed here. You get the `rex -S <host> run -- atuin resume <id>` command to run there.
 - **The current chat** shows first when its pane reports its ID. Otherwise the picker offers a few likely chats (same pane before, same folder and agent, newest first) and picks none. `current=true` prints them.
@@ -88,6 +90,8 @@ One search box finds a chat by any of: the Atuin title, a Rex session, window or
 ```sh
 rex do "${XDG_DATA_HOME:-$HOME/.local/share}/rex/plugins/andrew-bierman/rex-atuin/recorder.lua" --all
 ```
+
+(With `install.sh`, the file is `~/.config/rex/plugins/rex-atuin/recorder.lua`.)
 
 **Shared with `chat`.** When the dotfiles `chat` helper is installed (`chat_bin`), the Atuin side of the search is `chat list`, so the plugin and `chat` give the same results. `chat` reads the same `links.jsonl`. Without `chat`, the plugin uses Atuin's own full-text search (`atuin threads search`).
 
@@ -99,7 +103,7 @@ To import a captured Antigravity conversation into a new Codex session, run `rex
 
 ## Configuration
 
-All `setup(opts)` keys are optional:
+All `setup(opts)` keys are optional. An unknown key or an invalid value is logged as a warning, and an invalid value falls back to its default:
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -125,8 +129,8 @@ All `setup(opts)` keys are optional:
 
 | Action | Args | Description |
 | --- | --- | --- |
-| `atuin_threads` | `id?`, `query?`, `agent?`, `host?`, `here?`, `open?`, `closed?`, `current?`, `target?`, `limit?`, `workspace?`, `harness?`, `fork?` | Find a chat (see [Atuin: Resume](#atuin-resume)), then focus its open pane, resume it in its start folder, fork it (`--fork`), or continue it in another agent (`atuin resume --in`). |
-| `atuin_replay` | `failed?`, `target?`, `limit?`, `query?`, `global?` | Search Atuin shell history (`atuin search`) in this directory or globally, then run in a split or paste to the prompt. |
+| `atuin_threads` | `id?`, `query?`, `agent?`, `host?`, `here?`, `open?`, `closed?`, `current?`, `target?`, `limit?`, `workspace?`, `harness?`, `fork?`, `as_is?` | Find a chat (see [Atuin: Resume](#atuin-resume)), then focus its open pane, resume it in its start folder, fork it (`--fork`), or continue it in another agent (`atuin resume --in`). |
+| `atuin_replay` | `failed?`, `target?`, `limit?`, `query?`, `global?` | Search Atuin shell history (`atuin search`) in this directory or globally, then run it (in `target`) or paste it to the prompt. |
 | `atuin_runbooks` | `name?`, `target?` | Pick and run a synced Atuin script (`atuin scripts list` / `atuin scripts run`). |
 | `atuin_settings` | `key?`, `value?`, `reset?` | Interactive palette UI to view/update settings in `atuin kv` live without `rex config reload`. |
 

@@ -74,8 +74,7 @@ case "\${1:-}" in
         done
         f="\$(key_file "\$ns" "\$key")"
         if [[ ! -f "\$f" ]]; then
-          echo "key not found" >&2
-          exit 1
+          exit 0 # like the real CLI: nothing printed, no error
         fi
         cat "\$f"
         printf '\n'
@@ -111,9 +110,9 @@ case "\${1:-}" in
     for arg in "\$@"; do
       if [[ "\$arg" = "--exclude-exit" ]]; then failed_only=1; fi
     done
-    printf '1\t2026-12-09 10:00\t1.2s\te2e-replay-cmd test ./...\n'
+    printf '1\t2026-12-09 10:00\t1.2s\te2e-replay-cmd test ./...\0'
     if [[ "\$failed_only" = "0" ]]; then
-      printf '0\t2026-12-09 10:01\t0.2s\tgit status -sb\n'
+      printf '0\t2026-12-09 10:01\t0.2s\tgit status -sb\0'
     fi
     ;;
   scripts)
@@ -385,7 +384,8 @@ pass "atuin_threads interactive fork passes --fork"
 # 12. atuin_settings interactive reset deletes KV key and restores init.lua defaults
 sr="$(run_action "reset" "" atuin_settings)"
 jq -e '.reset == true and .settings.split_direction == "horizontal" and .settings.split_ratio == 0.5 and .settings.history_limit == 8 and .settings.exclude_subagents == true' <<< "$sr" >/dev/null
-if "$HOME/bin/atuin" kv get --namespace rex-atuin settings/overrides >/dev/null 2>&1; then
+# A missing key prints nothing and exits 0, so check the output, not the status.
+if [[ -n "$("$HOME/bin/atuin" kv get --namespace rex-atuin settings/overrides)" ]]; then
   echo "Expected settings/overrides to be deleted after reset" >&2
   exit 1
 fi

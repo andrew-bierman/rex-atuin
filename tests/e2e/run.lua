@@ -52,6 +52,17 @@ for _, h in ipairs(failed_hist or {}) do
 end
 check("recent_history failed_only keeps exit 1 command", has_failed)
 
+-- A command that spans lines (and holds a tab) must come back whole.
+local multi_dir = demo_dir .. "-multi"
+sh("mkdir -p " .. multi_dir)
+local multi_cmd = "for f in a b; do\n  echo\t$f\ndone"
+local mp = assert(io.popen("cd " .. multi_dir .. " && atuin history start -- " .. a.shell_quote(multi_cmd)))
+local mid = mp:read("*l")
+mp:close()
+sh(string.format("cd %s && atuin history end --exit 0 %s", multi_dir, mid))
+local multi_hist, multi_err = a.recent_history(cfg, multi_dir, {})
+check("recent_history keeps a multi-line command whole", #multi_hist == 1 and multi_hist[1].command == multi_cmd, multi_err)
+
 local payload = a.build_handoff_payload(cfg, { harness = "codex", cwd = demo_dir, history = hist })
 local _, serr = a.kv_set(cfg, "handoff/demo-app", payload)
 check("kv_set round-trips through real atuin", serr == nil, serr)
@@ -73,7 +84,7 @@ check("settings_load reads JSON from real atuin kv",
 local _, sreset_err = a.settings_reset(cfg)
 check("settings_reset deletes settings/overrides from real atuin kv", sreset_err == nil, sreset_err)
 local after_reset = a.settings_load(cfg)
-check("settings_load returns nil after reset", after_reset == nil)
+check("settings_load returns no overrides after reset", type(after_reset) == "table" and next(after_reset) == nil)
 
 local scripts, serr2 = a.scripts_list(cfg)
 check("scripts_list runs on empty store", scripts ~= nil and #scripts == 0, serr2)
@@ -302,9 +313,13 @@ defined.atuin_replay.run(ctx, { failed = true })
 check("atuin_replay failed-only split keeps pane open",
   last_split and last_split.layout.options.exit and last_split.layout.options.exit.on_completion == false)
 active_cwd = empty_dir
-local rp_empty = defined.atuin_replay.run(ctx, {})
-check("atuin_replay empty directory returns friendly message",
-  rp_empty.message and rp_empty.message:find("no matching Atuin history", 1, true))
+pick_queue = { { nil, "cancelled" } }
+defined.atuin_replay.run(ctx, {})
+check("atuin_replay in an empty directory still offers the global search",
+  last_pick_spec and #last_pick_spec.items == 1 and last_pick_spec.items[1].id == "__search__")
+local rp_none = defined.atuin_replay.run(ctx, { global = true, query = "no-such-command-anywhere" })
+check("atuin_replay with no match returns a friendly message, not an error",
+  rp_none.message and rp_none.message:find("no matching Atuin history", 1, true))
 active_cwd = demo_dir
 
 -- 5. atuin_runbooks empty + bullet/description format

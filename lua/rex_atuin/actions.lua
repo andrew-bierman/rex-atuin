@@ -8,11 +8,12 @@ local M = {}
 local TERMINAL = "com.superlogical.terminal"
 local SHELL = "com.superlogical.terminal.shell"
 
+-- Returns an error when the synced settings could not be read; cfg is then unchanged.
 local function sync_settings(cfg)
-  local overrides = atuin.settings_load(cfg)
-  if overrides then
-    config.apply_overrides(cfg, overrides)
-  end
+  local overrides, err = atuin.settings_load(cfg)
+  if not overrides then return err or "unreadable" end
+  config.apply_overrides(cfg, overrides)
+  return nil
 end
 
 local function pane_cwd(ctx)
@@ -71,8 +72,9 @@ local function compact_env(env_map)
   return has_any and clean or nil
 end
 
-local function format_same_pane_cmd(argv, env_map)
+local function format_same_pane_cmd(argv, env_map, cd)
   local parts = {}
+  if cd then parts[1] = "cd -- " .. atuin.shell_quote(cd) end
   local clean_env = compact_env(env_map)
   if clean_env then
     local keys = {}
@@ -85,7 +87,8 @@ local function format_same_pane_cmd(argv, env_map)
   if argv and #argv > 0 then
     parts[#parts + 1] = atuin.join_argv(argv)
   end
-  return table.concat(parts, "; ")
+  -- && so a failed cd never runs the command in the wrong folder.
+  return table.concat(parts, " && ")
 end
 
 local function file_exists(path)
@@ -141,7 +144,8 @@ local function split_or_open(cfg, ctx, target, argv, cwd, opts)
     if not ctx or not ctx.session_id or not ctx.block_id then
       error("same_pane requires an active session and block", 0)
     end
-    local cmdline = format_same_pane_cmd(argv, opts and opts.env)
+    local cd = cwd and cwd ~= "" and cwd ~= pane_cwd(ctx) and cwd or nil
+    local cmdline = format_same_pane_cmd(argv, opts and opts.env, cd)
     if cmdline ~= "" then
       local _, err = rex.call(TERMINAL .. ".write", {
         session_id = ctx.session_id,
@@ -307,6 +311,7 @@ local THREAD_HARNESS_CHOICES = {
   { id = "antigravity", title = "Continue in Antigravity (agy)", subtitle = "atuin resume --in antigravity" },
   { id = "claude-code", title = "Continue in Claude Code", subtitle = "atuin resume --in claude-code" },
   { id = "codex", title = "Continue in Codex CLI", subtitle = "atuin resume --in codex" },
+  { id = "grok", title = "Continue in Grok", subtitle = "atuin resume --in grok" },
   { id = "opencode", title = "Continue in OpenCode", subtitle = "atuin resume --in opencode" },
   { id = "pi", title = "Continue in Pi", subtitle = "atuin resume --in pi" },
   { id = "copilot", title = "Continue in Copilot", subtitle = "atuin resume --in copilot" },
@@ -347,6 +352,23 @@ local function pick_thread_harness(orig_harness, thread_id)
     return nil, why
   end
   return chosen, nil
+end
+
+local RUN_TITLES = {
+  split = "Run in a new split pane",
+  new_window = "Run in a new window",
+  same_pane = "Run in this pane",
+}
+
+local function one_line(command)
+  return (tostring(command):gsub("%s*\n%s*", " ⏎ "))
+end
+
+-- A typed newline runs the line. Bracketed paste makes the shell take several
+-- lines as text; an ESC inside the command could end the paste early, so drop it.
+local function paste_data(command)
+  if not command:find("[\r\n]") then return command end
+  return "\27[200~" .. command:gsub("\27", "") .. "\27[201~"
 end
 
 local function sync_resume_argv(atuin_bin, dest_harness, thread_id)
@@ -486,7 +508,8 @@ function M.define(cfg)
 
       local chosen = args.key
       if not chosen then
-        local keys = atuin.kv_list(cfg)
+        local keys, kerr = atuin.kv_list(cfg)
+        if kerr then error("could not list Atuin KV handoffs: " .. tostring(kerr), 0) end
         local items = {}
         if not args.delete then
           items[#items + 1] = { id = "__save_now__", title = "Save current pane handoff now", subtitle = cwd, icon = "plus" }
@@ -528,7 +551,8 @@ function M.define(cfg)
       end
 
       local payload, gerr = atuin.kv_get(cfg, chosen)
-      if not payload then error(gerr or ("handoff not found: " .. chosen), 0) end
+      -- `atuin kv get` prints nothing and exits 0 for a missing key.
+      if not payload or payload == "" then error(gerr or ("handoff not found: " .. chosen), 0) end
       -- Only parse the header. Notes and history can contain field names.
       local header = payload:match("^(.-)\nnote=") or payload
       header = header:match("^(.-)\n## ") or header
@@ -568,41 +592,49 @@ function M.define(cfg)
       sync_settings(cfg)
       local cwd = pane_cwd(ctx)
       local limit = args.limit or 30
-      local rows = atuin.recent_history(cfg, cwd, {
-        failed_only = args.failed,
-        limit = limit,
-        query = args.query,
-        global = args.global,
-      })
-      if #rows == 0 then
+      local function search(query, global)
+        local rows, err = atuin.recent_history(cfg, cwd, {
+          failed_only = args.failed,
+          limit = limit,
+          query = query,
+          global = global,
+        })
+        if err then error("atuin search failed: " .. tostring(err), 0) end
+        return rows
+      end
+      local function history_items(rows, items)
+        for i, r in ipairs(rows) do
+          items[#items + 1] = {
+            id = tostring(i),
+            title = one_line(r.command),
+            subtitle = "exit " .. tostring(r.exit) .. "  ·  " .. tostring(r.duration),
+            detail = tostring(r.time),
+            icon = r.exit == 0 and "terminal" or "exclamationmark.triangle",
+          }
+        end
+        return items
+      end
+
+      local rows = search(args.query, args.global)
+      if #rows == 0 and (args.global or args.query) then
         return {
-          message = (args.query or args.global)
-            and "no matching Atuin history"
-            or ("no matching Atuin history in " .. cwd .. " (pass global=true or query=... to search all history)"),
+          message = args.global and "no matching Atuin history"
+            or ("no matching Atuin history in " .. cwd .. " (pass global=true to search all history)"),
         }
       end
       local items = {}
       if not args.query and not args.global then
-        items[#items + 1] = {
+        items[1] = {
           id = "__search__",
           title = "Search all Atuin history...",
-          subtitle = "atuin search across all directories and machines",
+          subtitle = (#rows == 0 and "Nothing recorded in this folder; " or "") .. "atuin search across all directories and machines",
           icon = "magnifyingglass",
         }
       end
-      for i, r in ipairs(rows) do
-        items[#items + 1] = {
-          id = tostring(i),
-          title = r.command,
-          subtitle = "exit " .. tostring(r.exit) .. "  ·  " .. tostring(r.duration),
-          detail = tostring(r.time),
-          icon = r.exit == 0 and "terminal" or "exclamationmark.triangle",
-        }
-      end
       local idx, why = rex.ui.pick{
-        title = (args.global or args.query) and "Atuin History (all)" or ("Atuin History (" .. cwd .. ")"),
+        title = args.global and "Atuin History (all)" or ("Atuin History (" .. cwd .. ")"),
         placeholder = "Filter commands or search all",
-        items = items,
+        items = history_items(rows, items),
       }
       if not idx then
         if why == "cancelled" then return end
@@ -618,28 +650,13 @@ function M.define(cfg)
           if qwhy == "cancelled" or not qwhy then return end
           error(qwhy, 0)
         end
-        rows = atuin.recent_history(cfg, cwd, {
-          failed_only = args.failed,
-          limit = limit,
-          query = q,
-          global = true,
-        })
+        rows = search(q, true)
         if #rows == 0 then return { message = "no matching Atuin history for: " .. q } end
-        local search_items = {}
-        for i, r in ipairs(rows) do
-          search_items[#search_items + 1] = {
-            id = tostring(i),
-            title = r.command,
-            subtitle = "exit " .. tostring(r.exit) .. "  ·  " .. tostring(r.duration),
-            detail = tostring(r.time),
-            icon = r.exit == 0 and "terminal" or "exclamationmark.triangle",
-          }
-        end
         local swhy
         idx, swhy = rex.ui.pick{
           title = "Atuin History: " .. q,
           placeholder = "Pick a command to run or paste",
-          items = search_items,
+          items = history_items(rows, {}),
         }
         if not idx then
           if swhy == "cancelled" then return end
@@ -647,10 +664,11 @@ function M.define(cfg)
         end
       end
       local rec = rows[tonumber(idx)]
+      local target = args.target or cfg.target
       local action, awhy = rex.ui.pick{
-        title = rec.command,
+        title = one_line(rec.command),
         items = {
-          { id = "split", title = "Run in a new split pane", icon = "rectangle.split.2x1" },
+          { id = "split", title = RUN_TITLES[target] or RUN_TITLES.split, icon = "rectangle.split.2x1" },
           { id = "paste", title = "Paste to current prompt (no Enter)", icon = "terminal" },
         },
       }
@@ -662,12 +680,12 @@ function M.define(cfg)
         local _, err = rex.call(TERMINAL .. ".write", {
           session_id = ctx.session_id,
           block_id = ctx.block_id,
-          args = { data = rec.command },
+          args = { data = paste_data(rec.command) },
         })
         if err then error(err, 0) end
         return { pasted = rec.command }
       end
-      return split_or_open(cfg, ctx, args.target or "split", { resolve_shell(), "-lc", rec.command }, cwd, { keep_open = true })
+      return split_or_open(cfg, ctx, target, { resolve_shell(), "-lc", rec.command }, cwd, { keep_open = true })
     end,
   }
 
@@ -683,7 +701,8 @@ function M.define(cfg)
       local cwd = pane_cwd(ctx)
       local chosen = args.name
       if not chosen then
-        local scripts = atuin.scripts_list(cfg)
+        local scripts, serr = atuin.scripts_list(cfg)
+        if serr then error("could not list Atuin scripts: " .. tostring(serr), 0) end
         if #scripts == 0 then return { message = "no Atuin scripts found (create one with `atuin scripts new`)" } end
         local items = {}
         for _, s in ipairs(scripts) do
@@ -728,8 +747,7 @@ local function current_chat(plugin_cfg, ctx, cwd, recs, rows)
   local agent
   if ctx.session_id and rex.call ~= nil then
     local ok, p = pcall(rex.call, TERMINAL .. ".process", { session_id = ctx.session_id, block_id = ctx.block_id })
-    local name = ok and type(p) == "table" and p.foreground and (p.foreground.name or p.foreground.program) or nil
-    agent = name and links.PROGRAM_HARNESS[tostring(name):match("([^/]+)$") or ""] or nil
+    agent = ok and type(p) == "table" and links.PROGRAM_HARNESS[links.program_name(p.foreground) or ""] or nil
   end
   local picked, seen = {}, {}
   local function add(r)
@@ -784,7 +802,7 @@ local function label_generic_windows(plugin_cfg, blocks, recs, rows)
       pcall(rex.call, "session.set_window_label", {
         session_id = w.blk.session_id,
         window_id = window_id,
-        label = title:gsub("%s+", " "):sub(1, 128),
+        label = atuin.clip(title:gsub("%s+", " "), 128),
       })
     end
   end
@@ -798,7 +816,7 @@ local function live_windows(blocks)
       out[#out + 1] = {
         session_label = b.session_label or "",
         window_label = b.window_label or "",
-        cwd = pane_cwd({ session_id = b.session_id, block_id = b.block_id }),
+        cwd = b.cwd or "",
       }
     end
   end
@@ -827,12 +845,16 @@ end
       sync_settings(cfg)
       local cwd = pane_cwd(ctx)
       local blocks, complete = links.blocks()
-      local ok_sweep, recs = pcall(links.sweep, { blocks = blocks, complete = complete })
+      local ok_sweep, recs = false, nil
+      -- ctx.server: the panes are another Rex server's, but the links file and ps are
+      -- this machine's. A sweep would mark every local link closed.
+      if not (ctx and ctx.server) then
+        ok_sweep, recs = pcall(links.sweep, { blocks = blocks, complete = complete })
+      end
       if not ok_sweep or type(recs) ~= "table" then recs = links.load() end
       local by_chat = links.by_chat(recs)
 
       local filters = { agent = args.agent, host = args.host, here = args.here, open = args.open, closed = args.closed }
-      if args.agent then filters.agent = atuin.THREAD_HARNESS_ALIASES[args.agent] or args.agent end
       if args.workspace and args.workspace ~= "" then
         filters.here, cwd = true, args.workspace
       end
@@ -862,6 +884,7 @@ end
       end
 
       local chosen_row
+      local picked = false -- chosen in the picker, so a follow-up question can be asked
       local query = args.query and args.query:gsub("^%s+", ""):gsub("%s+$", "") or ""
       local direct = args.id
       if not direct and query ~= "" and not query:find("%s") and chats.looks_like_id(query) then
@@ -870,7 +893,7 @@ end
       end
       if direct then
         if direct:sub(1, 1) == "-" then error("invalid thread id", 0) end
-        local r = chats.lookup(cfg, direct)
+        local r, matches = chats.lookup(cfg, direct)
         if not r then
           local link = by_chat[direct]
           r = link and { session_id = link.chat_id, atuin_id = link.chat_id, harness = link.harness } or nil
@@ -879,15 +902,22 @@ end
           -- A handoff can arrive before the chat syncs here; --in syncs first in the new pane.
           r = { session_id = direct, atuin_id = direct }
         end
-        if not r then return { message = "no chat with ID " .. direct } end
+        if not r then
+          if matches and matches > 1 then
+            return { message = matches .. " chats have an ID starting with " .. direct .. "; use more of the ID" }
+          end
+          return { message = "no chat with ID " .. direct }
+        end
         chosen_row = attach(r)
       end
 
       local dest_harness = args.harness
       local do_fork = args.fork == true
       if not chosen_row then
-        local rows, _, ferr = chats.find(cfg, query, {
+        local max_rows = args.limit or cfg.picker_rows or 400
+        local rows, _, ferr, capped = chats.find(cfg, query, {
           cwd = cwd,
+          limit = max_rows,
           links = recs,
           filters = filters,
           windows = (query ~= "" and cfg.search_rex_titles) and live_windows(blocks) or nil,
@@ -926,9 +956,10 @@ end
           return { message = msg }
         end
         if #rows == 0 and #items == 0 then
-          return { message = (query ~= "" and ("no matching chats for: " .. query)) or (ferr and tostring(ferr)) or "no chats found" }
+          local msg = query ~= "" and ("no matching chats for: " .. query) or "no chats found"
+          if ferr then msg = msg .. " (atuin: " .. tostring(ferr):match("^[^\n]*") .. ")" end
+          return { message = msg }
         end
-        local max_rows = args.limit or cfg.picker_rows or 400
         for i, r in ipairs(rows) do
           if i > max_rows then break end
           if not by_id[r.session_id] then
@@ -937,7 +968,11 @@ end
           end
         end
         local title = "Atuin: Resume" .. (query ~= "" and (" · " .. query) or "")
-        local chosen, why = rex.ui.pick{ title = title, placeholder = "Type to narrow, or pick Search... to search everything", items = items }
+        local chosen, why = rex.ui.pick{
+          title = title,
+          placeholder = unfiltered and "Type to narrow, or pick Search... to search everything" or "Type to narrow",
+          items = items,
+        }
         if not chosen then
           if why == "cancelled" then return end
           error(why, 0)
@@ -962,8 +997,11 @@ end
           return resume_action.run(ctx, again)
         elseif chosen == "__agent__" or chosen == "__host__" then
           local values, seen = {}, {}
-          for _, r in ipairs(rows) do
-            local v = chosen == "__agent__" and r.harness or chats.host_label(cfg, r)
+          -- An agent or machine may only be in chats older than the list above.
+          local all = capped and chats.find(cfg, "", { cwd = cwd, links = recs }) or rows
+          for _, r in ipairs(all) do
+            local v
+            if chosen == "__agent__" then v = r.harness else v = chats.host_label(cfg, r) end
             if v and not seen[v] then
               seen[v] = true
               values[#values + 1] = { id = v, title = v, subtitle = chosen == "__agent__" and "agent" or "machine" }
@@ -977,7 +1015,7 @@ end
           if chosen == "__agent__" then again.agent = v else again.host = v end
           return resume_action.run(ctx, again)
         end
-        chosen_row = by_id[chosen]
+        chosen_row, picked = by_id[chosen], true
         if not chosen_row then error("unknown chat: " .. tostring(chosen), 0) end
         if not dest_harness and not do_fork then
           local picked_harness, hwhy = pick_thread_harness(chosen_row.harness, chosen_row.session_id)
@@ -1001,7 +1039,9 @@ end
 
       -- Still open in a Rex pane: go there instead of starting a second copy.
       local link = chosen_row.link
-      if not do_fork and not dest_harness and link and link.open and link.rex_session_id then
+      local plain = not do_fork and not dest_harness and not args.as_is
+      local doubt -- why resuming here might start a second copy
+      if plain and link and link.open and link.rex_session_id then
         local where
         for _, b in ipairs(blocks) do
           if b.block_id == link.block_id then where = b; break end
@@ -1012,22 +1052,18 @@ end
         local fok, _, ferr = pcall(rex.call, "session.focus_block", { session_id = link.rex_session_id, block_id = link.block_id })
         if other then pcall(rex.call, "session.detach", { session_id = link.rex_session_id }) end
         if not fok then ferr = _ end
-        if ferr then error(ferr, 0) end
-        local msg = "chat is open; focused its pane"
-        if where then
-          msg = string.format("chat is open in Rex session %s, window %s; focused its pane there", tostring(where.session_label), tostring(where.window_label))
+        if not ferr then
+          local msg = "chat is open; focused its pane"
+          if where then
+            msg = string.format("chat is open in Rex session %s, window %s; focused its pane there", tostring(where.session_label), tostring(where.window_label))
+          end
+          return { thread_id = chosen_row.session_id, focused_block = link.block_id, session_id = link.rex_session_id, message = msg }
         end
-        return { thread_id = chosen_row.session_id, focused_block = link.block_id, session_id = link.rex_session_id, message = msg }
-      end
-
-      -- Changed in the last few minutes and no Rex pane is linked to it: it may still be
-      -- running somewhere Rex can't see, and resuming would start a second copy.
-      if not do_fork and not dest_harness and not args.as_is and chosen_row.open and not link then
-        return {
-          thread_id = chosen_row.session_id,
-          message = "this chat changed " .. chats.age(chosen_row.updated_at)
-            .. " ago and no Rex pane is linked to it, so it may still be running; run Resume again with as_is=true to resume it anyway",
-        }
+        doubt = "this chat was last open in Rex pane " .. tostring(link.block_id) .. ", which could not be focused (" .. tostring(ferr) .. ")"
+      elseif plain and chosen_row.open and not link then
+        -- Changed in the last few minutes and no Rex pane is linked to it: it may still
+        -- be running somewhere Rex can't see.
+        doubt = "this chat changed " .. chats.age(chosen_row.updated_at) .. " ago and no Rex pane is linked to it"
       end
 
       -- It ran on another machine: resume it there.
@@ -1046,6 +1082,28 @@ end
             .. "); run `atuin resume " .. tostring(chosen_row.session_id) .. "` there"
         end
         return out
+      end
+
+      if doubt then
+        if not picked then
+          return {
+            thread_id = chosen_row.session_id,
+            message = doubt .. ", so it may still be running; run Resume again with as_is=true to resume it anyway",
+          }
+        end
+        local answer, dwhy = rex.ui.pick{
+          title = "This chat may still be running",
+          placeholder = doubt,
+          items = {
+            { id = "fork", title = "Fork it", subtitle = "Start a copy; the original is untouched", icon = "arrow.branch" },
+            { id = "resume", title = "Resume it anyway", subtitle = "Only if it isn't running somewhere else", icon = "play.fill" },
+          },
+        }
+        if not answer then
+          if dwhy == "cancelled" then return end
+          error(dwhy, 0)
+        end
+        do_fork = answer == "fork"
       end
 
       local dir = chats.start_dir(cfg, chosen_row)
@@ -1086,7 +1144,7 @@ end
     keywords = "atuin settings config preferences split target ratio history subagents reset",
     args = { key = "string?", value = "string?", reset = "boolean?" },
     run = function(_, args)
-      sync_settings(cfg)
+      local load_err = sync_settings(cfg)
 
       local function do_reset()
         config.apply_overrides(cfg, {})
@@ -1153,7 +1211,7 @@ end
           raw_value, why = rex.ui.input{
             title = spec.label .. " (current: " .. tostring(cfg[chosen_key]) .. ")",
             placeholder = spec.description,
-            default = tostring(cfg[chosen_key]),
+            value = tostring(cfg[chosen_key]),
             confirm = "Save",
           }
           if raw_value == nil then
@@ -1197,7 +1255,14 @@ end
       next_overrides[chosen_key] = val
       config.apply_overrides(cfg, next_overrides)
 
-      local _, serr = atuin.settings_save(cfg, cfg._overrides)
+      local serr
+      if load_err then
+        -- Saving now would replace synced settings this machine never read.
+        serr = "not saved, synced settings could not be read: " .. tostring(load_err)
+      else
+        local _
+        _, serr = atuin.settings_save(cfg, cfg._overrides)
+      end
       if serr and type(rex) == "table" and rex.log ~= nil then
         rex.log("warn", "rex-atuin: settings save skipped (" .. tostring(serr) .. ")")
       end

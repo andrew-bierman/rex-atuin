@@ -98,6 +98,28 @@ M.resolve_bin = function(bin)
   return bin
 end
 
+-- Cut to at most n bytes without splitting a UTF-8 character.
+function M.clip(s, n)
+  if #s <= n then return s end
+  while n > 0 do
+    local after = s:byte(n + 1)
+    if after < 0x80 or after >= 0xC0 then break end
+    n = n - 1
+  end
+  return s:sub(1, n)
+end
+
+-- NUL-terminated records. Plain find: Lua 5.1 patterns can't hold a NUL.
+local function split_nul(s)
+  local out, pos = {}, 1
+  while pos <= #s do
+    local stop = s:find("\0", pos, true) or #s + 1
+    out[#out + 1] = s:sub(pos, stop - 1)
+    pos = stop + 1
+  end
+  return out
+end
+
 local function split_lines(s)
   local out = {}
   for line in tostring(s):gmatch("[^\r\n]+") do
@@ -145,6 +167,8 @@ function M.recent_history(cfg, cwd, opts)
   end
   argv[#argv + 1] = "--limit"
   argv[#argv + 1] = tostring(opts.limit or cfg.history_limit or 8)
+  -- A command can span lines, so a newline can't end a record.
+  argv[#argv + 1] = "--print0"
   argv[#argv + 1] = "--format"
   argv[#argv + 1] = "{exit}\t{time}\t{duration}\t{command}"
   if opts.query and opts.query ~= "" then
@@ -162,10 +186,12 @@ function M.recent_history(cfg, cwd, opts)
 
   local out, err = exec_capture(argv)
   if not out then
+    -- `atuin search` exits 1 and prints nothing when no command matches.
+    if err == "exit 1" then err = nil end
     return {}, err
   end
   local entries = {}
-  for _, line in ipairs(split_lines(out)) do
+  for _, line in ipairs(split_nul(out)) do
     local exit_code, ts, dur, cmd = line:match("^([^\t]*)\t([^\t]*)\t([^\t]*)\t(.*)$")
     if cmd then
       entries[#entries + 1] = {
@@ -381,9 +407,7 @@ local function format_thread_entry(item, codex_titles)
     or (type(t.preview) == "string" and t.preview ~= "" and t.preview)
     or id
   local title = raw_title:gsub("[%s]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-  if #title > 80 then
-    title = title:sub(1, 80)
-  end
+  title = M.clip(title, 80)
   if title == "" then
     title = id
   end
@@ -699,11 +723,12 @@ end
 -- ---------------------------------------------------------------------------
 M.SETTINGS_KEY = "settings/overrides"
 
+-- Returns the saved overrides, {} when none are saved (`atuin kv get` prints
+-- nothing and exits 0 for a missing key), or nil and an error when unreadable.
 function M.settings_load(cfg)
   local raw, err = M.kv_get(cfg, M.SETTINGS_KEY)
-  if not raw or raw == "" then
-    return nil, err
-  end
+  if not raw then return nil, err end
+  if raw == "" then return {}, nil end
   local decoded = json_decode(raw)
   if type(decoded) ~= "table" then
     return nil, "invalid JSON in " .. M.SETTINGS_KEY
