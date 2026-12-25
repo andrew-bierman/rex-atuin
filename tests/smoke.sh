@@ -549,8 +549,10 @@ EOF
     assert(res.key == "history_limit" and res.value == 15 and cfg.history_limit == 15)
     assert(last_input_spec.value == "5", "input should start with the current history_limit")
 
-    -- 4. Fresh setup() on another machine loads saved overrides on top of init.lua defaults
+    -- 4. After a fresh setup() on another machine, the first action loads saved overrides on top of init.lua defaults
     local cfg2 = plugin.setup({ kv_handoff = true, split_ratio = 0.65, history_limit = 5 })
+    pick_queue = { { nil, "cancelled" } }
+    defined.atuin_settings.run(ctx, {})
     assert(cfg2.target == "new_window" and cfg2.split_direction == "vertical" and cfg2.split_side == "before")
     assert(cfg2.split_ratio == 0.35 and cfg2.history_limit == 15 and cfg2.exclude_subagents == false)
 

@@ -104,7 +104,13 @@ function M.load(path)
   for line in fh:lines() do
     if line ~= "" and j then
       local ok, rec = pcall(j.decode, line)
-      if ok and type(rec) == "table" and rec.block_id and rec.chat_id then
+      if ok and type(rec) == "table" and type(rec.block_id) == "string" and type(rec.chat_id) == "string" then
+        -- Other tools write this file too: keep only names that are text.
+        local names = {}
+        for _, n in ipairs(type(rec.names) == "table" and rec.names or {}) do
+          if type(n) == "string" then names[#names + 1] = n end
+        end
+        rec.names = names
         out[#out + 1] = rec
       end
     end
@@ -250,9 +256,10 @@ function M.blocks()
 end
 
 -- The chat a block runs, from Rex's resume records: harness, id, start cwd, source.
+-- The second result is true when Rex could not be read, which is not "no chat".
 function M.chat_in_block(blk)
   local recs = blk.records or records_for(blk.session_id, blk.block_id)
-  if type(recs) ~= "table" then return nil end
+  if type(recs) ~= "table" then return nil, true end
   local best
   for _, rec in ipairs(recs) do
     local harness, id = M.chat_from_command(rec.command)
@@ -326,13 +333,15 @@ function M.sweep(opts)
   end
 
   local missing = {}
+  local unread = {} -- block_id -> true: its resume records could not be read
   local found = {}
   for _, blk in ipairs(blocks) do
-    local chat = M.chat_in_block(blk)
+    local chat, failed = M.chat_in_block(blk)
     if chat then
       found[#found + 1] = { blk = blk, chat = chat }
     else
       missing[#missing + 1] = blk
+      if failed then unread[blk.block_id] = true end
     end
   end
   local env_ok = true
@@ -352,6 +361,11 @@ function M.sweep(opts)
   -- still the pane's foreground program.
   local env_found = {}
   for _, f in ipairs(found) do env_found[f.blk.block_id] = true end
+  for _, blk in ipairs(missing) do
+    if unread[blk.block_id] and not env_found[blk.block_id] and not blk.at_prompt then
+      unchecked[blk.block_id] = true
+    end
+  end
   for _, blk in ipairs(missing) do
     local harness = blk.program and M.PROGRAM_HARNESS[blk.program]
     if not env_found[blk.block_id] and harness then

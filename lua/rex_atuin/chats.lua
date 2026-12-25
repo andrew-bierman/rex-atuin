@@ -93,6 +93,17 @@ local function recently_updated(iso)
   return t ~= nil and os.time() - t < OPEN_MINUTES * 60
 end
 
+-- Whether a chat may be running. A closed link only says its Rex pane is gone: a
+-- chat that changed after that runs somewhere Rex can't see. The margin covers a
+-- last message Atuin stamps just after the pane closed.
+local CLOSE_MARGIN = 60
+function M.maybe_open(link, updated_at)
+  if link and link.open == true then return true end
+  if not recently_updated(updated_at) then return false end
+  local closed = link and iso_epoch(link.closed_at)
+  return not closed or iso_epoch(updated_at) > closed + CLOSE_MARGIN
+end
+
 -- Normalize one thread object (atuin list/search JSON or a `chat list` row).
 function M.row(t)
   if type(t) ~= "table" then return nil end
@@ -161,10 +172,19 @@ local function from_chat(cfg, bin, words, f, cwd)
 end
 
 local from_atuin
-function from_atuin(cfg, words, limit)
+function from_atuin(cfg, words, limit, f)
   local argv
   if #words > 0 then
-    argv = { cfg.atuin_bin, "threads", "search", "--limit", tostring(cfg.search_limit or 200), "--style", "json", "--" }
+    f = f or {}
+    -- Filters run on Atuin's best matches, so let Atuin apply the agent itself and
+    -- read further for the ones it can't apply, or most matches are never seen.
+    local narrow = f.host or f.here or f.open or f.closed
+    argv = { cfg.atuin_bin, "threads", "search", "--limit", tostring(cfg.search_limit or (narrow and 2000 or 200)), "--style", "json" }
+    if f.agent and HARNESSES[f.agent] then
+      argv[#argv + 1] = "--harness"
+      argv[#argv + 1] = f.agent
+    end
+    argv[#argv + 1] = "--"
     for _, w in ipairs(words) do argv[#argv + 1] = w end
   else
     argv = { cfg.atuin_bin, "threads", "list", "--since", since_arg(cfg.chat_days), "--style", "json" }
@@ -197,32 +217,49 @@ end
 
 -- A thread and the folder of its first message, without reading a whole conversation
 -- (which can be over 100 MB) into Rex: ndjson prints the thread, then its messages.
+-- The second result is what Atuin said instead of a thread.
 local function show(cfg, id)
   local out = atuin.exec({
-    "/bin/sh", "-c", '"$1" threads show "$2" --style ndjson | head -n 50', "rex-atuin", atuin.resolve_bin(cfg.atuin_bin), id,
+    "/bin/sh", "-c", '"$1" threads show "$2" --style ndjson 2>&1 | head -n 50', "rex-atuin", atuin.resolve_bin(cfg.atuin_bin), id,
   })
-  local row
+  local row, said
   for line in tostring(out or ""):gmatch("[^\n]+") do
     local doc = decode(line)
-    if not row then
+    if not row and type(doc) ~= "table" then
+      said = (said and said .. "\n" or "") .. line
+    elseif not row then
       row = M.row(doc)
-      if not row then return nil end
+      if not row then return nil, said end
     elseif type(doc) == "table" and type(doc.cwd) == "string" and doc.cwd ~= "" then
       row.start_cwd = doc.cwd
       break
     end
   end
-  return row
+  return row, said
 end
 
 -- One thread by exact ID or unique ID prefix (session/thread ID or Atuin ID).
 -- `atuin threads show` resolves both kinds of ID; search also matches a session ID inside text.
-function M.lookup(cfg, id)
+-- Two agents can share a session ID: harness says which one is meant, else the newest wins.
+-- Without a match, returns nil, the number of chats sharing the prefix, and any Atuin error.
+function M.lookup(cfg, id, harness)
   id = trim(id):lower()
   if id == "" then return nil end
-  local shown = show(cfg, id)
+  local shown, said = show(cfg, id)
   if shown then return shown end
-  local out = atuin.exec({ cfg.atuin_bin, "threads", "search", "--limit", "20", "--style", "json", "--", id })
+  if said and said:find("more than one agent", 1, true) then
+    local best
+    for _, r in ipairs(from_atuin(cfg, {}, RECENT_ROWS) or {}) do
+      if tostring(r.session_id):lower() == id then
+        local better = not best
+          or (r.harness == harness and best.harness ~= harness)
+          or ((r.harness == harness) == (best.harness == harness) and tostring(r.updated_at or "") > tostring(best.updated_at or ""))
+        if better then best = r end
+      end
+    end
+    if best then return best end
+  end
+  local out, err = atuin.exec({ cfg.atuin_bin, "threads", "search", "--limit", "20", "--style", "json", "--", id })
   local hits = {}
   for _, r in ipairs(out and rows_from(out) or {}) do
     local sid, aid = tostring(r.session_id):lower(), tostring(r.atuin_id):lower()
@@ -230,19 +267,24 @@ function M.lookup(cfg, id)
     if sid:sub(1, #id) == id or aid:sub(1, #id) == id then hits[#hits + 1] = r end
   end
   if #hits == 1 then return hits[1] end
-  return nil, #hits
+  -- A search that finds nothing can exit 1 and print nothing.
+  if err == "exit 1" then err = nil end
+  return nil, #hits, err
 end
 
 -- This machine's Atuin host ID (threads carry the host they ran on).
 -- A machine with no local threads has none to read; remember that for a few
 -- minutes so the picker doesn't run atuin once per row.
-local LOCAL_HOST_RETRY = 300
-function M.local_host(cfg)
+-- A failed read is not "no threads": retry sooner, and at once when `again` is set.
+local LOCAL_HOST_RETRY, LOCAL_HOST_ERROR_RETRY = 300, 30
+function M.local_host(cfg, again)
   if cfg._local_host then return cfg._local_host end
-  if cfg._local_host_missing_at and os.time() - cfg._local_host_missing_at < LOCAL_HOST_RETRY then return nil end
+  local wait = cfg._local_host_failed and (again and 0 or LOCAL_HOST_ERROR_RETRY) or LOCAL_HOST_RETRY
+  if cfg._local_host_missing_at and os.time() - cfg._local_host_missing_at < wait then return nil end
   local out = atuin.exec({ cfg.atuin_bin, "threads", "list", "--this-host", "--limit", "1", "--style", "json" })
   local rows = out and rows_from(out) or {}
   cfg._local_host = rows[1] and rows[1].host or nil
+  cfg._local_host_failed = out == nil
   cfg._local_host_missing_at = (not cfg._local_host) and os.time() or nil
   return cfg._local_host
 end
@@ -301,7 +343,7 @@ function M.find(cfg, query, opts)
   if not rows then
     if err and type(rex) == "table" and rex.log then rex.log("rex-atuin: chat failed, using atuin: " .. tostring(err)) end
     local plain = #words == 0 and next(f) == nil
-    rows, err, capped = from_atuin(cfg, words, plain and opts.limit or nil)
+    rows, err, capped = from_atuin(cfg, words, plain and opts.limit or nil, f)
     source = "atuin"
   end
   if not rows then return {}, source, err end
@@ -315,7 +357,7 @@ function M.find(cfg, query, opts)
   -- list, read when first needed; only the rest are looked up, up to MAX_LOOKUPS.
   local recent
   local lookups = 0
-  local function chat_by_id(id)
+  local function chat_by_id(id, harness)
     if not recent then
       recent = {}
       for _, r in ipairs(from_atuin(cfg, {}, RECENT_ROWS) or {}) do recent[r.session_id] = r end
@@ -323,14 +365,14 @@ function M.find(cfg, query, opts)
     if recent[id] then return recent[id] end
     if lookups >= MAX_LOOKUPS then return nil end
     lookups = lookups + 1
-    return (M.lookup(cfg, id))
+    return (M.lookup(cfg, id, harness))
   end
 
   -- Rex names and block IDs: a closed pane's old name still finds its chat.
   for _, rec in ipairs(links.match(recs, words)) do
     if not seen[rec.chat_id] then
       seen[rec.chat_id] = true
-      local r = chat_by_id(rec.chat_id)
+      local r = chat_by_id(rec.chat_id, rec.harness)
       if r then
         r.match = "rex name"
         rows[#rows + 1] = r
@@ -351,7 +393,7 @@ function M.find(cfg, query, opts)
         end
         if all then
           seen[item.id] = true
-          local r = chat_by_id(item.id)
+          local r = chat_by_id(item.id, "codex")
           if r then
             rows[#rows + 1] = r
             added = added + 1
@@ -394,14 +436,14 @@ function M.find(cfg, query, opts)
     local link = by_chat[r.session_id]
     r.link = link
     if link then
-      r.open = link.open == true
+      r.open = M.maybe_open(link, r.updated_at)
       local names = {}
       for _, n in ipairs(link.names or {}) do
         if n ~= r.title then names[#names + 1] = n end
       end
       r.rex_names = names
     elseif r.open == nil then
-      r.open = recently_updated(r.updated_at)
+      r.open = M.maybe_open(nil, r.updated_at)
     end
     local keep = true
     if f.agent and not agent_matches(r.harness, f.agent) then keep = false end
@@ -508,7 +550,5 @@ function M.item(cfg, r)
     icon = r.open and "bubble.left.and.bubble.right.fill" or "bubble.left.and.bubble.right",
   }
 end
-
-M.recently_updated = recently_updated
 
 return M
