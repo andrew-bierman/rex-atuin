@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import runpy
 import secrets
+import signal
 import socket
 import subprocess
 import tempfile
@@ -85,6 +86,17 @@ def test(root):
                 sid = worker(files, token, sid, isolated=True)
 
 
+def interrupted(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"], prefix="at-") as scratch:
+    # Without these a cancelled run skips every finally: the servers and scratch stay.
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, interrupted)
+    base = os.environ.get("TMPDIR") or str(Path.home() / ".cache" / "rex-e2e")
+    if base == "/tmp" or base.startswith("/tmp/"):
+        base = str(Path.home() / ".cache" / "rex-e2e")
+    Path(base).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=base, prefix="at-") as scratch:
         test(Path(scratch))

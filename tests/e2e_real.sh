@@ -45,6 +45,13 @@ cat > "$XDG_CONFIG_HOME/atuin/config.toml" <<'TOML'
 auto_sync = false
 update_check = false
 sync_address = "http://127.0.0.1:9"
+# The first command on a new store creates its databases: on a busy machine that
+# takes longer than Atuin's default wait for them.
+local_timeout = 60
+# Modes a person sets for their own Ctrl-R. The plugin's searches must not inherit
+# them: "session" would find nothing at all, "prefix" no word inside a command.
+filter_mode = "session"
+search_mode = "prefix"
 [threads]
 enabled = true
 [daemon]
@@ -54,7 +61,7 @@ TOML
 
 printf 'export PATH="%s/bin:$PATH"\n' "$HOME" > "$HOME/.profile"
 # Agent programs: log how they were started, then stay alive like a real agent.
-for h in claude codex; do
+for h in claude codex amp pi; do
   cat > "$HOME/bin/$h" <<EOF
 #!/usr/bin/env bash
 printf 'HARNESS:%s|ARGS:%s|PWD:%s|KEY:%s\n' "$h" "\$*" "\$PWD" "\${REX_ATUIN_HANDOFF_KEY:-}" >> "$launch_log"
@@ -176,7 +183,7 @@ want() {
 
 wait_for_line() {
   local line="$1" i
-  for i in $(seq 1 80); do
+  for i in $(seq 1 300); do
     grep -Fxq -- "$line" "$launch_log" && return 0
     sleep 0.1
   done
@@ -185,7 +192,7 @@ wait_for_line() {
 
 wait_for_text() {
   local text="$1" i
-  for i in $(seq 1 80); do
+  for i in $(seq 1 300); do
     grep -Fq -- "$text" "$launch_log" && return 0
     sleep 0.1
   done
@@ -200,8 +207,10 @@ last_pick_ids() {
 record() { # record EXIT COMMAND, in the current folder
   local id
   # (Atuin notes on stderr that no daemon is running and saves locally.)
-  id="$(ATUIN_SESSION=$SID "$ATUIN" history start -- "$2" 2>/dev/null)"
-  ATUIN_SESSION=$SID "$ATUIN" history end --exit "$1" "$id" 2>/dev/null
+  id="$(ATUIN_SESSION=$SID "$ATUIN" history start -- "$2" 2>"$base/record.err")" && [[ -n "$id" ]] ||
+    fail "atuin history start failed: $(cut -c1-600 "$base/record.err")"
+  ATUIN_SESSION=$SID "$ATUIN" history end --exit "$1" "$id" 2>"$base/record.err" ||
+    fail "atuin history end failed: $(cut -c1-600 "$base/record.err")"
 }
 
 kv() { "$ATUIN" kv "$@"; }
@@ -217,7 +226,7 @@ kv_has() {
 
 wait_for_capture() { # wait_for_capture SESSION BLOCK TEXT
   local i
-  for i in $(seq 1 80); do
+  for i in $(seq 1 300); do
     [[ "$(rex capture -s "$1" -b "$2" 2>/dev/null)" == *"$3"* ]] && return 0
     sleep 0.1
   done
@@ -256,6 +265,18 @@ wait_for_line "ML:b"
 act "1,split" "" atuin_replay query=TAB:
 wait_for_line $'TAB:[a\tb]'
 pass "history from the real Atuin store runs byte-exact in a split (quotes, emoji, several lines, a tab, a folder with spaces)"
+
+act "__CANCEL__" "" atuin_replay
+[[ "$(last_pick_ids)" == "__search__,6,5,4,3,2,1" ]] || fail "history should be offered newest first, offered: $(last_pick_ids)"
+act "6,paste" "" atuin_replay
+want '.pasted == "sleep 999 e2e-orphan-command"'
+act "1,paste" "" atuin_replay
+want '.pasted | startswith("printf")'
+pass "the history picker puts the newest command on top, under the user's own session/prefix search modes"
+
+act_fails "1,split" "" atuin_replay query=Q: target=bogus
+grep -Fq "invalid target: bogus" <<< "$LAST" || fail "a bad target should be refused clearly, got: $LAST"
+pass "a mistyped target is refused by name"
 
 act "__CANCEL__" "" atuin_replay failed=true
 [[ "$(last_pick_ids)" == "__search__,1" ]] || fail "failed=true should offer one failed command, offered: $(last_pick_ids)"
@@ -344,6 +365,59 @@ grep -Fq "invalid handoff key" <<< "$LAST" || fail "a key starting with - should
 act_fails "" "" atuin_handoff key=handoff/never-saved
 grep -Fq "handoff not found" <<< "$LAST" || fail "a missing handoff should say so, got: $LAST"
 pass "handoff keys Atuin would read as options are refused, and a missing key says so"
+
+act "" "" atuin_settings key=history_limit value=7
+want '.value == 7 and .kv_error == null'
+act_fails "" "" atuin_handoff key=settings/overrides save=true
+grep -Fq "holds the synced settings" <<< "$LAST" || fail "saving a handoff over the settings should be refused, got: $LAST"
+act_fails "" "" atuin_handoff key=settings/overrides delete=true
+grep -Fq "holds the synced settings" <<< "$LAST" || fail "deleting the settings as a handoff should be refused, got: $LAST"
+kv get --namespace rex-atuin settings/overrides | jq -e '.history_limit == 7' >/dev/null || fail "the synced settings changed"
+act_fails "" "" atuin_settings key=history_limit value=1e20
+grep -Fq "invalid history_limit" <<< "$LAST" || fail "a huge history_limit should be refused, got: $LAST"
+act "" "" atuin_settings reset=true
+pass "the synced settings key can't be saved or deleted as a handoff, and history_limit is bounded"
+
+# (This pane's folder has no handoff yet, so anything saved below would show.)
+[[ -z "$(kv get --namespace rex-atuin "handoff/empty dir")" ]] || fail "handoff/empty dir already exists"
+: > "$launch_log"
+act_fails "" "" atuin_switch_harness harness=codex target=bogus
+grep -Fq "invalid target: bogus" <<< "$LAST" || fail "a bad target should be refused clearly, got: $LAST"
+picks_before="$(grep -c '^PICK:' "$ui_log" || true)"
+act_fails "" "" atuin_switch_harness harness=typo
+grep -Fq "unknown harness: typo" <<< "$LAST" || fail "an unknown harness should be named, got: $LAST"
+[[ "$(grep -c '^PICK:' "$ui_log" || true)" == "$picks_before" ]] || fail "an unknown harness opened the picker"
+[[ -z "$(kv get --namespace rex-atuin "handoff/empty dir")" ]] || fail "a refused launch still saved a handoff to synced KV"
+[[ ! -s "$launch_log" ]] || fail "a refused launch started an agent: $(cat "$launch_log")"
+pass "a bad target or unknown harness is refused before anything is saved to synced KV or asked"
+
+# ---------------------------------------------------------------------------
+# 2b. Real Atuin scripts: the real list layout, and a real run in a pane
+# ---------------------------------------------------------------------------
+step="scripts"
+use "$s_spaces" "$b_spaces"
+act "" "" atuin_runbooks
+want '.message | test("no Atuin scripts found")'
+cat > "$base/two-words.sh" <<'SCRIPT'
+#!/bin/sh
+printf 'SCRIPT-RAN:%s\n' "$PWD" >> "$HOME/launch.log"
+SCRIPT
+printf '#!/bin/sh\necho plain\n' > "$base/plain.sh"
+"$ATUIN" scripts new 'e2e two words' --script "$base/two-words.sh" -d 'Appends to the launch log' -t e2e,fleet --no-edit >/dev/null 2>"$base/record.err" ||
+  fail "atuin scripts new failed: $(cut -c1-600 "$base/record.err")"
+"$ATUIN" scripts new e2e-plain --script "$base/plain.sh" --no-edit >/dev/null 2>"$base/record.err" ||
+  fail "atuin scripts new failed: $(cut -c1-600 "$base/record.err")"
+act "__CANCEL__" "" atuin_runbooks
+offered=",$(last_pick_ids),"
+[[ "$offered" == *",e2e two words,"* && "$offered" == *",e2e-plain,"* && "$(tr -cd ',' <<< "$offered" | wc -c)" == 3 ]] ||
+  fail "the script picker should offer exactly the two real scripts, offered: $offered"
+: > "$launch_log"
+act "e2e two words" "" atuin_runbooks
+want '.script == "e2e two words" and .mode == "split"'
+wait_for_line "SCRIPT-RAN:$dir_spaces"
+"$ATUIN" scripts delete 'e2e two words' --force >/dev/null 2>&1
+"$ATUIN" scripts delete e2e-plain --force >/dev/null 2>&1
+pass "real Atuin scripts (a name with a space, tags, a description) are listed exactly and one runs in a split in the pane's folder"
 
 step="seed big history"
 (
@@ -446,6 +520,61 @@ done
 server_act atuin_settings reset=true
 pass "four settings changed at the same moment all survive (3 rounds)"
 
+# Each `rex do file.lua` is its own Lua state, as a second Rex server would be: only a
+# lock outside the process keeps one from writing over another.
+step="parallel settings from separate loads"
+for round in 1 2; do
+  server_act atuin_settings reset=true
+  pids=()
+  for kvp in "split_direction vertical" "split_ratio 0.65" "history_limit 12" "exclude_subagents false"; do
+    read -r k v <<< "$kvp"
+    REX_ATUIN_E2E_PICKS="" REX_ATUIN_E2E_INPUTS="" rex "do" -s "$CUR_S" -b "$CUR_B" "$ROOT/tests/e2e_rex_init.lua" \
+      --action atuin_settings "key=$k" "value=$v" --json > "$base/par.$k.out" 2>&1 &
+    pids+=("$!")
+  done
+  # One more through the server's own load, at the same moment.
+  rex "do" -s "$CUR_S" -b "$CUR_B" atuin_settings key=target value=new_window --json > "$base/par.target.out" 2>&1 &
+  pids+=("$!")
+  for p in "${pids[@]}"; do wait "$p" || fail "a parallel atuin_settings call failed: $(cat "$base"/par.*.out)"; done
+  saved="$(kv get --namespace rex-atuin settings/overrides)"
+  jq -e '.split_direction == "vertical" and .split_ratio == 0.65 and .history_limit == 12 and .exclude_subagents == false and .target == "new_window"' <<< "$saved" >/dev/null ||
+    fail "round $round: settings changed from separate loads lost a key: $saved $(cat "$base"/par.*.out)"
+done
+[[ ! -e "$XDG_STATE_HOME/rex-atuin/settings.lock" ]] || fail "the settings lock was left behind"
+# A lock left by a change Rex cut off does not stop the next one for long.
+mkdir -p "$XDG_STATE_HOME/rex-atuin/settings.lock"
+echo 1 > "$XDG_STATE_HOME/rex-atuin/settings.lock/at"
+server_act atuin_settings key=history_limit value=11
+want '.value == 11 and .kv_error == null'
+[[ ! -e "$XDG_STATE_HOME/rex-atuin/settings.lock" ]] || fail "a taken-over settings lock was left behind"
+server_act atuin_settings reset=true
+pass "five settings changed at once from separate plugin loads all survive, and a stale lock is taken over"
+
+step="mistyped options"
+cat > "$server_init" <<CONFIG
+rex.action{ name = "canary_before", title = "Canary before", description = "defined before rex-atuin", run = function() return { ok = true } end }
+dofile("$ROOT/init.lua").setup({
+  atuin_bin = "$ATUIN", kv_handoff = true, chat_bin = false,
+  harnesses = { codex = "codex --yolo", mine = { cmd = "mine --flag" } },
+  keys = "ctrl+alt+a", harness_order = "claude", chat_days = "abc", picker_rows = "lots",
+})
+rex.action{ name = "canary_after", title = "Canary after", description = "defined after rex-atuin", run = function() return { ok = true } end }
+CONFIG
+rex config reload >/dev/null || fail "config reload failed with mistyped options"
+actions_now="$(rex actions)"
+for name in canary_before canary_after atuin_replay atuin_threads atuin_settings atuin_handoff atuin_switch_harness; do
+  grep -Eq "^$name( |$)" <<< "$actions_now" || fail "action $name missing after loading with mistyped options: $actions_now"
+done
+: > "$launch_log"
+server_act atuin_switch_harness harness=codex
+want '.harness == "codex" and .mode == "split"'
+wait_for_text "HARNESS:codex|ARGS:|PWD:"
+server_act atuin_threads
+want '.message | test("no captured Atuin threads found")'
+write_server_config "\"$ATUIN\""
+rex config reload >/dev/null
+pass "mistyped options (a harness as text, keys as text, a non-number of days) cost only themselves: the rest of the config loads and the actions run"
+
 # ---------------------------------------------------------------------------
 # 4. Chats: real daemon, real threads, real `ps`, the links file
 # ---------------------------------------------------------------------------
@@ -534,6 +663,47 @@ want ".thread_id == \"$T4\" and .mode == \"split\""
 wait_for_line "HARNESS:claude|ARGS:--resume $T4|PWD:$dir_b|KEY:"
 pass "an ID with capital letters resumes"
 
+act "__CANCEL__" "" atuin_threads query=Checkpoint
+offered="$(last_pick_ids)"
+[[ ",$offered," == *",$T1,"* && ",$offered," != *",$T2,"* ]] || fail "a search for a word only one chat holds offered: $offered"
+act "__CANCEL__" "" atuin_threads workspace=/
+offered="$(last_pick_ids)"
+for t in "$T1" "$T2" "$T4"; do
+  [[ ",$offered," == *",$t,"* ]] || fail "workspace=/ holds every folder but does not offer $t: $offered"
+done
+act "__CANCEL__" "" atuin_threads "workspace=$dir_spaces"
+[[ "$(last_pick_ids)" == "$T1" ]] || fail "workspace=<folder> should offer only that folder's chat, offered: $(last_pick_ids)"
+pass "Resume searches real conversation text, and workspace= narrows to a folder (/ included)"
+
+act_fails "" "" atuin_threads "id=$T1" fork=true harness=codex
+grep -Fq "cannot combine fork with harness" <<< "$LAST" || fail "fork with harness should be refused, got: $LAST"
+act_fails "" "" atuin_threads "id=$T1" "harness=Bad Name"
+grep -Fq "invalid destination harness" <<< "$LAST" || fail "a bad harness name should be refused, got: $LAST"
+act_fails "" "" atuin_threads "id=$T1" as_is=true target=bogus
+grep -Fq "invalid target: bogus" <<< "$LAST" || fail "a bad target should be refused, got: $LAST"
+pass "Resume refuses fork with harness, a bad harness name and a bad target by name"
+
+# Agents whose resume command is not "<agent> --resume <id>".
+step="amp and pi threads"
+T_AMP=T-0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+T_PI=0f1e2d3c-4b5a-4697-8877-665544332211
+push_thread_as() { # push_thread_as HARNESS SESSION_ID FOLDER TEXT
+  jq -cn --arg t "$4" --arg d "$3" '{v:1,id:"0",role:"user",cwd:$d,content:[{type:"text",text:$t}]}' |
+    ATUIN_SESSION=$SID "$ATUIN" threads push --harness "$1" --session "$2" >/dev/null
+}
+push_thread_as amp "$T_AMP" "$dir_b" "An amp chat"
+push_thread_as pi "$T_PI" "$dir_spaces" "A pi chat in a folder with spaces"
+: > "$launch_log"
+act "" "" atuin_threads "id=$T_AMP" as_is=true
+want '.mode == "split"'
+wait_for_text "HARNESS:amp|ARGS:threads continue $T_AMP|PWD:$dir_b"
+act "" "" atuin_threads "id=$T_PI" as_is=true
+want '.mode == "split"'
+# Atuin quotes pi's session file, whose path holds the folder's spaces.
+wait_for_text "HARNESS:pi|ARGS:--session "
+grep -F "HARNESS:pi|ARGS:--session " "$launch_log" | grep -Fq "|PWD:$dir_spaces|" || fail "pi did not start in its folder: $(cat "$launch_log")"
+pass "amp chats resume, and a pi chat whose session file sits under a folder with spaces"
+
 # A chat changed moments ago with no pane linked to it may be running elsewhere.
 act "" "" atuin_threads "id=$T1"
 want ".thread_id == \"$T1\" and (.message | test(\"changed just now and no open Rex pane is linked\")) and .mode == null"
@@ -541,6 +711,11 @@ pass "a just-changed chat with no linked pane is not resumed twice without as_is
 
 # --- links: the server started with an agent's variable, so every pane inherits it.
 step="server variable leak"
+# Every Resume so far ran from a script load (`rex do file.lua`), whose own
+# variables are not the server's: those must not have linked the panes either.
+if [[ -f "$links_file" ]] && grep -Fq "$LEAK_ID" "$links_file"; then
+  fail "a script-loaded Resume linked panes to the chat ID the server merely inherited: $(head -n 3 "$links_file")"
+fi
 rm -f "$links_file"
 write_server_config "\"$ATUIN\""
 rex config reload >/dev/null
@@ -606,7 +781,8 @@ new_session real-chat-2 "$dir_c" env "CLAUDE_CODE_SESSION_ID=$T3" sleep 600; s_c
 rex "do" "$ROOT/recorder.lua" --all --for 6s > "$base/recorder.out" 2>&1 || fail "recorder.lua failed: $(cat "$base/recorder.out")"
 jq -se --arg c "$T3" --arg b "$b_chat2" 'any(.[]; .chat_id == $c and .block_id == $b and .open == true)' "$links_file" >/dev/null ||
   fail "the recorder did not link the new chat pane: $(cat "$links_file")"
-pass "recorder.lua, run as documented, links a chat pane with no Resume involved"
+if grep -Fq "$LEAK_ID" "$links_file"; then fail "the recorder linked panes to the chat ID the server merely inherited"; fi
+pass "recorder.lua, run as documented, links a chat pane with no Resume involved, and none to the server's inherited chat ID"
 
 # --- a pane whose folder was removed under it
 step="removed folder"

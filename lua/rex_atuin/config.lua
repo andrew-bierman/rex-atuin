@@ -92,6 +92,8 @@ M.SETTING_SPECS = {
   },
 }
 
+M.MAX_HISTORY_LIMIT = 1000
+
 local VALID_TARGETS = { split = true, same_pane = true, new_window = true }
 local VALID_DIRECTIONS = {
   horizontal = true,
@@ -141,8 +143,9 @@ function M.validate_setting(key, raw)
     return n, nil
   elseif key == "history_limit" then
     local n = tonumber(raw)
-    if not n or n < 0 or math.floor(n) ~= n then
-      return nil, "invalid history_limit: " .. tostring(raw) .. " (expected non-negative integer)"
+    -- The bound keeps the number one `atuin search --limit` accepts.
+    if not n or n < 0 or n > M.MAX_HISTORY_LIMIT or math.floor(n) ~= n then
+      return nil, "invalid history_limit: " .. tostring(raw) .. " (expected an integer from 0 to " .. M.MAX_HISTORY_LIMIT .. ")"
     end
     return math.floor(n), nil
   elseif key == "exclude_subagents" or key == "search_rex_titles" or key == "title_as_rex_label" then
@@ -248,17 +251,79 @@ local function warn(msg)
   if type(rex) == "table" and rex.log ~= nil then rex.log("warn", "rex-atuin: " .. msg) end
 end
 
+local function string_list(v)
+  if type(v) ~= "table" or #v == 0 then return false end
+  for _, item in ipairs(v) do
+    if type(item) ~= "string" or item == "" then return false end
+  end
+  return true
+end
+
+-- Options the actions use without looking: a wrong type must cost only that option
+-- (a warning and the default), never the action, or all of init.lua after setup().
+local OPTION_CHECKS = {
+  atuin_bin = function(v) return type(v) == "string" and v ~= "" end,
+  kv_namespace = function(v) return type(v) == "string" and v ~= "" and v:sub(1, 1) ~= "-" end,
+  agent_run_namespace = function(v) return type(v) == "string" and v ~= "" and v:sub(1, 1) ~= "-" end,
+  kv_handoff = function(v) return type(v) == "boolean" end,
+  chat_bin = function(v) return v == false or (type(v) == "string" and v ~= "") end,
+  chat_days = function(v) return type(v) == "number" and v == v and v > 0 end,
+  picker_rows = function(v) return type(v) == "number" and v == v and v >= 1 end,
+  search_limit = function(v) return type(v) == "number" and v == v and v >= 1 end,
+  harness_order = string_list,
+}
+local OPTION_EXPECTS = {
+  atuin_bin = "a program name or path",
+  kv_namespace = "a name that does not start with -",
+  agent_run_namespace = "a name that does not start with -",
+  kv_handoff = "true or false",
+  chat_bin = "a program name, or false",
+  chat_days = "a number above 0",
+  picker_rows = "a number of at least 1",
+  search_limit = "a number of at least 1",
+  harness_order = "a list of harness names",
+}
+
+local function show(v)
+  return type(v) == "string" and ('"' .. v .. '"') or tostring(v)
+end
+
 function M.merge(opts)
   local cfg = M.defaults()
+  if opts ~= nil and type(opts) ~= "table" then
+    warn("setup() expects a table of options, got " .. type(opts) .. "; using the defaults")
+  end
   if type(opts) == "table" then
     for k, v in pairs(opts) do
-      if k == "harnesses" and type(v) == "table" then
-        for hk, hv in pairs(v) do
-          cfg.harnesses[hk] = copy_table(hv)
+      if k == "harnesses" then
+        if type(v) ~= "table" then
+          warn("invalid harnesses: " .. show(v) .. " (expected a table of name = { cmd = { ... } }); using the defaults")
+        else
+          for hk, hv in pairs(v) do
+            if type(hv) == "table" and (hv.cmd == nil or string_list(hv.cmd)) then
+              cfg.harnesses[hk] = copy_table(hv)
+            else
+              warn("invalid harness " .. tostring(hk) .. " (expected { cmd = { \"program\", \"arg\" } }); ignored")
+            end
+          end
         end
-      elseif k == "keys" and type(v) == "table" then
-        for ak, binding in pairs(v) do
-          cfg.keys[ak] = binding
+      elseif k == "keys" then
+        if type(v) ~= "table" then
+          warn("invalid keys: " .. show(v) .. " (expected a table of action = \"key\"); no keys bound")
+        else
+          for ak, binding in pairs(v) do
+            if type(binding) == "string" and binding ~= "" then
+              cfg.keys[ak] = binding
+            else
+              warn("invalid key for " .. tostring(ak) .. ": " .. show(binding) .. " (expected a key such as \"ctrl+alt+a\"); not bound")
+            end
+          end
+        end
+      elseif OPTION_CHECKS[k] then
+        if OPTION_CHECKS[k](v) then
+          cfg[k] = v
+        else
+          warn("invalid " .. k .. ": " .. show(v) .. " (expected " .. OPTION_EXPECTS[k] .. "); using " .. show(cfg[k]))
         end
       elseif M.SETTING_SPECS[k] then
         local val, err = M.validate_setting(k, v)

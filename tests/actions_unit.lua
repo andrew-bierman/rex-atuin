@@ -252,6 +252,59 @@ check("an unknown option is logged", text:find("unknown option: targt", 1, true)
 check("a key for a disabled action is logged", text:find("atuin_handoff does nothing", 1, true) and not text:find("atuin_threads", 1, true) and binds["ctrl+y"] == "atuin_threads", text)
 check("ratios above 1 are percentages", bad.split_ratio == 0.5)
 
+-- A mistyped option costs only that option: setup() still returns, and every action runs.
+logs = {}
+local shaped = plugin.setup({
+  kv_handoff = true, harnesses = { codex = "codex --yolo", mine = { cmd = "mine --flag" }, ok = { cmd = { "ok", "--go" } } },
+  keys = "ctrl+alt+a", harness_order = "claude", chat_days = "abc", picker_rows = "lots", atuin_bin = 42,
+})
+text = table.concat(logs, "\n")
+check("a harness that is not a table of words is ignored and logged",
+  shaped.harnesses.codex.cmd[1] == "codex" and shaped.harnesses.mine == nil and shaped.harnesses.ok.cmd[2] == "--go"
+    and text:find("invalid harness codex", 1, true) and text:find("invalid harness mine", 1, true), text)
+check("keys that are not a table bind nothing and are logged", next(shaped.keys) == nil and text:find("invalid keys", 1, true), text)
+check("wrongly typed options keep their defaults and are logged",
+  shaped.harness_order[1] == "claude" and shaped.chat_days == 30 and shaped.picker_rows == 400 and shaped.atuin_bin == (os.getenv("REX_ATUIN_BIN") or "atuin")
+    and text:find("invalid harness_order", 1, true) and text:find("invalid chat_days", 1, true) and text:find("invalid picker_rows", 1, true) and text:find("invalid atuin_bin", 1, true), text)
+logs = {}
+local not_bool = plugin.setup({ kv_handoff = "false", keys = { atuin_threads = 7 } })
+text = table.concat(logs, "\n")
+check("kv_handoff must be a real boolean, and a key must be text", not_bool.kv_handoff == false and not_bool.keys.atuin_threads == nil
+  and text:find("invalid kv_handoff", 1, true) and text:find("invalid key for atuin_threads", 1, true), text)
+check("history_limit has an upper bound", require("rex_atuin.config").validate_setting("history_limit", "1e20") == nil
+  and require("rex_atuin.config").validate_setting("history_limit", "1000") == 1000)
+plugin.setup({ kv_handoff = true })
+
+-- Refused before anything is saved or asked
+reset()
+kv = {}
+local okb, errb = pcall(defined.atuin_switch_harness.run, ctx, { harness = "codex", target = "bogus" })
+check("a bad target is refused before the handoff is saved", not okb and tostring(errb):find("invalid target", 1, true) and next(kv) == nil, errb)
+okb, errb = pcall(defined.atuin_switch_harness.run, ctx, { harness = "typo" })
+check("an unknown harness is an error, not a picker", not okb and tostring(errb):find("unknown harness: typo", 1, true) and last_pick == nil, errb)
+for _, how in ipairs({ { save = true }, { delete = true }, {} }) do
+  how.key = "settings/overrides"
+  okb, errb = pcall(defined.atuin_handoff.run, ctx, how)
+  check("the synced settings key is not a handoff key (" .. (how.save and "save" or how.delete and "delete" or "open") .. ")",
+    not okb and tostring(errb):find("holds the synced settings", 1, true), errb)
+end
+reset()
+okb, errb = pcall(defined.atuin_threads.run, ctx, { id = "abc123def", fork = true, harness = "codex" })
+check("fork with harness is refused before any lookup", not okb and tostring(errb):find("cannot combine fork", 1, true), errb)
+rex.ui.pick = function() return nil, "unsupported" end
+okb, errb = pcall(replay, ctx, {})
+check("a picker Rex can't show says which one and why", not okb and tostring(errb):find("pick history failed: unsupported", 1, true), errb)
+rex.ui.pick = function(spec)
+  last_pick = spec
+  local v = table.remove(picks, 1)
+  if v == nil then return nil, "cancelled" end
+  return v
+end
+reset()
+picks = {}
+replay(ctx, {})
+check("history lists the newest command first", last_pick.items[2].id == "2" and last_pick.items[3].id == "1", last_pick.items[2].id)
+
 -- Never github-copilot/* from an agent-run profile
 cat["exhausted.json"] = "{}"
 local entry = atuin.agent_run_first_entry({ chain = { { harness = "opencode", model = "GitHub-Copilot/x" }, { harness = "codex", model = "default" } } })

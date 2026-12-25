@@ -24,18 +24,51 @@ local function without_deleted_mark(cwd)
   return cwd
 end
 
--- One settings change at a time: Rex runs actions side by side, and two saves of the
--- same KV value would each write what they read, losing the other's key.
-local settings_busy = false
+-- One settings change at a time: two saves of the same KV value would each write
+-- what they read, losing the other's key. Rex runs actions side by side, and a
+-- `rex do file.lua` or a second Rex server is another Lua state, so the lock is a
+-- folder beside the links file, not a variable. A holder Rex cut off at its
+-- deadline never unlocks: a lock older than LOCK_STALE seconds is taken over.
+local LOCK_STALE = 40
+local LOCK_SCRIPT = [=[
+lock=$1 stale=$2
+mkdir -p "${lock%/*}" 2>/dev/null
+[ -d "${lock%/*}" ] && [ -w "${lock%/*}" ] || exit 4
+tries=0
+while ! mkdir "$lock" 2>/dev/null; do
+  at=$(cat "$lock/at" 2>/dev/null)
+  now=$(date +%s)
+  case "$at" in ''|*[!0-9]*) at=$(( now - stale )) ;; esac
+  if [ $(( now - at )) -ge "$stale" ] && [ "$tries" -ge 3 ]; then
+    rm -rf "$lock"
+    continue
+  fi
+  tries=$(( tries + 1 ))
+  [ "$tries" -ge 100 ] && exit 3
+  sleep 0.1
+done
+date +%s > "$lock/at"
+]=]
+
+local function settings_lock_dir()
+  return (links.path():gsub("/[^/]*$", "")) .. "/settings.lock"
+end
+
+-- Runs fn holding the lock and returns its result. When the lock can't be had (a
+-- change still running, or a state folder that can't be written), returns that as
+-- the reason the change was not saved, without running fn.
 local function settings_locked(fn)
-  local waited = 0
-  while settings_busy and waited < 200 and type(rex) == "table" and rex.exec ~= nil do
-    rex.exec({ "/bin/sleep", "0.05" }, { timeout = 2 })
-    waited = waited + 1
+  if not (type(rex) == "table" and rex.exec ~= nil) then return fn() end
+  local dir = settings_lock_dir()
+  local got = rex.exec({ "/bin/sh", "-c", LOCK_SCRIPT, "rex-atuin", dir, tostring(LOCK_STALE) }, { timeout = 14 })
+  -- Exit 4: the state folder can't be written, so there is nowhere to lock. The
+  -- change still goes ahead, as it did before there was a lock.
+  if got and got.code == 4 then return fn() end
+  if not (got and got.ok) then
+    return "another settings change is still running; try again"
   end
-  settings_busy = true
   local ok, res = pcall(fn)
-  settings_busy = false
+  rex.exec({ "/bin/rm", "-rf", dir }, { timeout = 5 })
   if not ok then error(res, 0) end
   return res
 end
@@ -216,17 +249,42 @@ local function paste_data(command)
 end
 
 -- A command line typed into a pane, ending in Enter. Newlines inside quotes are
--- fine typed; any other control character needs the paste form.
+-- fine typed; any other control character (a carriage return is Enter) needs the
+-- paste form.
 local function typed_line(cmdline)
-  if cmdline:find("[\1-\9\11\12\14-\31\127]") then return bracketed(cmdline) .. "\r" end
+  if cmdline:find("[\1-\9\11-\31\127]") then return bracketed(cmdline) .. "\r" end
   return cmdline .. "\r"
 end
 
-local function split_or_open(cfg, ctx, target, argv, cwd, opts)
+-- The target as it will be used, or an error. Called before an action saves or asks
+-- anything, so a mistyped target or a missing pane costs nothing.
+-- name_only: for an action that may end without opening anything (a message, a
+-- paste, a pane focused elsewhere), so only the word itself is checked up front.
+local function check_target(cfg, ctx, target, name_only)
   local mode = target or cfg.target or "split"
   if mode ~= "split" and mode ~= "same_pane" and mode ~= "new_window" then
     error("invalid target: " .. tostring(mode) .. " (expected split, same_pane, or new_window)", 0)
   end
+  if name_only then return mode end
+  if mode == "new_window" then
+    if not ctx or not ctx.session_id or ctx.session_id == "" then
+      error("new_window requires an active session (pass -s <session> or set REX_SESSION)", 0)
+    end
+  elseif not ctx or not ctx.session_id or not ctx.block_id then
+    if mode == "same_pane" then error("same_pane requires an active session and block", 0) end
+    error("split requires an active session and block (pass -s <session> target=new_window if outside a pane)", 0)
+  end
+  return mode
+end
+
+-- A picker or input that did not answer and was not cancelled: say which one, since
+-- Rex's own reason is one word ("unsupported" with no app attached).
+local function ui_failed(what, why)
+  error(what .. " failed: " .. tostring(why or "no answer") .. " (this needs the Rex app; pass the choice as an argument to run without it)", 0)
+end
+
+local function split_or_open(cfg, ctx, target, argv, cwd, opts)
+  local mode = check_target(cfg, ctx, target)
   if mode == "same_pane" then
     if not ctx or not ctx.session_id or not ctx.block_id then
       error("same_pane requires an active session and block", 0)
@@ -285,8 +343,12 @@ local function split_or_open(cfg, ctx, target, argv, cwd, opts)
 end
 
 local function pick_harness(cfg, explicit, profile_opt)
-  if explicit and cfg.harnesses[explicit] then
-    return explicit, cfg.harnesses[explicit]
+  if explicit then
+    if cfg.harnesses[explicit] then return explicit, cfg.harnesses[explicit] end
+    local known = {}
+    for name in pairs(cfg.harnesses) do known[#known + 1] = name end
+    table.sort(known)
+    error("unknown harness: " .. tostring(explicit) .. " (known: " .. table.concat(known, ", ") .. ")", 0)
   end
   local items = {}
   if profile_opt and profile_opt.entry and cfg.harnesses[profile_opt.entry.harness] then
@@ -315,7 +377,7 @@ local function pick_harness(cfg, explicit, profile_opt)
   }
   if not chosen then
     if why == "cancelled" then return nil end
-    error("pick harness failed: " .. tostring(why), 0)
+    ui_failed("pick harness", why)
   end
   if chosen == "__profile__" and profile_opt and profile_opt.entry then
     local e = profile_opt.entry
@@ -486,6 +548,8 @@ function M.define(cfg)
     args = { harness = "string?", target = "string?", note = "string?", pick = "boolean?", auto = "boolean?", thread = "string?" },
     run = function(ctx, args)
       local settings_err = sync_settings(cfg)
+      check_target(cfg, ctx, args.target)
+      if args.thread and args.thread:sub(1, 1) == "-" then error("invalid thread id", 0) end
       local key, spec, model, via_profile
       local profile_opt
       if not args.harness then
@@ -502,6 +566,12 @@ function M.define(cfg)
         key, spec, model, via_profile = pick_harness(cfg, args.harness, profile_opt)
       end
       if not key then return end
+      local thread_harness
+      if args.thread and args.thread ~= "" then
+        local herr
+        thread_harness, herr = atuin.normalize_thread_harness(key)
+        if not thread_harness then error(herr, 0) end
+      end
       local cwd = pane_cwd(ctx)
       local handoff_key, kv_err = save_handoff(cfg, ctx, cwd, nil, key, args.note, settings_err)
       if kv_err then
@@ -514,10 +584,7 @@ function M.define(cfg)
       end
       local launch_argv
       if args.thread and args.thread ~= "" then
-        if args.thread:sub(1, 1) == "-" then error("invalid thread id", 0) end
-        local norm_harness, herr = atuin.normalize_thread_harness(key)
-        if not norm_harness then error(herr, 0) end
-        launch_argv = sync_resume_argv(cfg.atuin_bin, norm_harness, args.thread)
+        launch_argv = sync_resume_argv(cfg.atuin_bin, thread_harness, args.thread)
       else
         launch_argv = harness_argv(spec, key, model)
       end
@@ -571,7 +638,7 @@ function M.define(cfg)
         chosen, why = rex.ui.pick{ title = "Agent-Run Profile (active: " .. active .. ")", placeholder = "Pick the active profile", items = items }
         if not chosen then
           if why == "cancelled" then return end
-          error("pick profile failed: " .. tostring(why), 0)
+          ui_failed("pick profile", why)
         end
       end
       if not profiles[chosen] then
@@ -603,7 +670,13 @@ function M.define(cfg)
       if args.key and args.key:sub(1, 1) == "-" then
         error("invalid handoff key: " .. args.key .. " (a key cannot start with -)", 0)
       end
+      -- The synced settings live in the same namespace: a handoff saved or deleted
+      -- under their key would break them on every machine.
+      if args.key == atuin.SETTINGS_KEY then
+        error("invalid handoff key: " .. args.key .. " (that key holds the synced settings; use Atuin: Settings)", 0)
+      end
       local settings_err = sync_settings(cfg)
+      if not args.save and not args.delete then check_target(cfg, ctx, args.target) end
       local cwd = pane_cwd(ctx)
       if args.save then
         local hkey, err = save_handoff(cfg, ctx, cwd, args.key, nil, args.note, settings_err)
@@ -639,7 +712,7 @@ function M.define(cfg)
         }
         if not picked then
           if why == "cancelled" then return end
-          error("pick handoff failed: " .. tostring(why), 0)
+          ui_failed("pick handoff", why)
         end
         if picked == "__save_now__" then
           local hkey, err = save_handoff(cfg, ctx, cwd, nil, nil, args.note, settings_err)
@@ -682,6 +755,9 @@ function M.define(cfg)
         env = { REX_ATUIN_HANDOFF_KEY = chosen },
       })
       out.resumed = chosen
+      if harness and not spec then
+        out.note = "the handoff names the agent " .. harness .. ", which this machine's config does not define; opened a shell in its folder"
+      end
       return out
     end,
   }
@@ -696,6 +772,7 @@ function M.define(cfg)
     args = { failed = "boolean?", target = "string?", limit = "integer?", query = "string?", global = "boolean?" },
     run = function(ctx, args)
       sync_settings(cfg)
+      check_target(cfg, ctx, args.target, true)
       local cwd = pane_cwd(ctx)
       local limit = row_limit(args.limit, 30)
       local function search(query, global)
@@ -708,8 +785,10 @@ function M.define(cfg)
         if err then error("atuin search failed: " .. tostring(err), 0) end
         return rows
       end
+      -- Atuin prints its newest matches oldest first; the picker shows the newest on top.
       local function history_items(rows, items)
-        for i, r in ipairs(rows) do
+        for i = #rows, 1, -1 do
+          local r = rows[i]
           items[#items + 1] = {
             id = tostring(i),
             title = one_line(r.command),
@@ -744,7 +823,7 @@ function M.define(cfg)
       }
       if not idx then
         if why == "cancelled" then return end
-        error(why, 0)
+        ui_failed("pick history", why)
       end
       if idx == "__search__" then
         local q, qwhy = rex.ui.input{
@@ -754,7 +833,7 @@ function M.define(cfg)
         }
         if not q or q:gsub("^%s+", ""):gsub("%s+$", "") == "" then
           if qwhy == "cancelled" or not qwhy then return end
-          error(qwhy, 0)
+          ui_failed("search input", qwhy)
         end
         rows = search(q, true)
         if #rows == 0 then return { message = "no matching Atuin history for: " .. q } end
@@ -766,7 +845,7 @@ function M.define(cfg)
         }
         if not idx then
           if swhy == "cancelled" then return end
-          error(swhy, 0)
+          ui_failed("pick history", swhy)
         end
       end
       local rec = rows[tonumber(idx)]
@@ -781,9 +860,12 @@ function M.define(cfg)
       }
       if not action then
         if awhy == "cancelled" then return end
-        error(awhy, 0)
+        ui_failed("pick run or paste", awhy)
       end
       if action == "paste" then
+        if not ctx or not ctx.session_id or not ctx.block_id then
+          error("paste requires an active session and block", 0)
+        end
         local _, err = rex.call(TERMINAL .. ".write", {
           session_id = ctx.session_id,
           block_id = ctx.block_id,
@@ -805,6 +887,7 @@ function M.define(cfg)
     args = { name = "string?", target = "string?" },
     run = function(ctx, args)
       sync_settings(cfg)
+      check_target(cfg, ctx, args.target)
       local cwd = pane_cwd(ctx)
       local chosen = args.name
       if not chosen then
@@ -819,10 +902,12 @@ function M.define(cfg)
         chosen, why = rex.ui.pick{ title = "Atuin Scripts / Runbooks", placeholder = "Pick a synced runbook", items = items }
         if not chosen then
           if why == "cancelled" then return end
-          error(why, 0)
+          ui_failed("pick script", why)
         end
       end
-      local argv = { cfg.atuin_bin, "scripts", "run", chosen }
+      if chosen == "" then error("invalid script name: a name cannot be empty", 0) end
+      -- "--": a script may be named like an option.
+      local argv = { cfg.atuin_bin, "scripts", "run", "--", chosen }
       local out = split_or_open(cfg, ctx, args.target, argv, cwd, { keep_open = true })
       out.script = chosen
       return out
@@ -950,6 +1035,16 @@ end
     },
     run = function(ctx, args)
       sync_settings(cfg)
+      -- Refused before anything is listed or asked.
+      if args.fork == true and args.harness and args.harness ~= "" then
+        error("cannot combine fork with harness (--in)", 0)
+      end
+      if args.harness and args.harness ~= "" then
+        local _, herr = atuin.normalize_thread_harness(args.harness)
+        if herr then error(herr .. ": " .. args.harness, 0) end
+      end
+      if args.id == "" then error("invalid thread id: an id cannot be empty", 0) end
+      check_target(cfg, ctx, args.target, true)
       local cwd = pane_cwd(ctx)
       local blocks, complete = links.blocks()
       local ok_sweep, recs = false, nil
@@ -993,7 +1088,7 @@ end
       local picked = false -- chosen in the picker, so a follow-up question can be asked
       local query = args.query and args.query:gsub("^%s+", ""):gsub("%s+$", "") or ""
       local direct = args.id
-      if not direct and query ~= "" and not query:find("%s") and chats.looks_like_id(query) then
+      if not direct and query ~= "" and not query:find("%s") and query:sub(1, 1) ~= "-" and chats.looks_like_id(query) then
         local r = chats.lookup(cfg, query)
         if r then chosen_row = attach(r) end
       end
@@ -1084,14 +1179,14 @@ end
         }
         if not chosen then
           if why == "cancelled" then return end
-          error(why, 0)
+          ui_failed("pick chat", why)
         end
         local again = copy(args)
         if chosen == "__search__" then
           local q, qwhy = rex.ui.input{ title = "Search chats", placeholder = "e.g. miradita codex, nucbox talus, 0cdb9339, is:open", confirm = "Search" }
           if not q or q:gsub("%s", "") == "" then
             if qwhy == "cancelled" or not qwhy then return end
-            error(qwhy, 0)
+            ui_failed("search input", qwhy)
           end
           again.query = q
           return resume_action.run(ctx, again)
@@ -1119,7 +1214,7 @@ end
           local v, vwhy = rex.ui.pick{ title = chosen == "__agent__" and "Agent" or "Machine", items = values }
           if not v then
             if vwhy == "cancelled" then return end
-            error(vwhy, 0)
+            ui_failed(chosen == "__agent__" and "pick agent" or "pick machine", vwhy)
           end
           if chosen == "__agent__" then again.agent = v else again.host = v end
           return resume_action.run(ctx, again)
@@ -1130,7 +1225,7 @@ end
           local picked_harness, hwhy = pick_thread_harness(chosen_row.harness, chosen_row.session_id)
           if not picked_harness then
             if hwhy == "cancelled" then return end
-            error(hwhy, 0)
+            ui_failed("pick resume or fork", hwhy)
           end
           if picked_harness == "__fork__" then
             do_fork = true
@@ -1211,7 +1306,7 @@ end
         }
         if not answer then
           if dwhy == "cancelled" then return end
-          error(dwhy, 0)
+          ui_failed("pick fork or resume", dwhy)
         end
         do_fork = answer == "fork"
       end
@@ -1305,7 +1400,7 @@ end
         }
         if not chosen_key then
           if why == "cancelled" then return end
-          error("pick setting failed: " .. tostring(why), 0)
+          ui_failed("pick setting", why)
         end
         if chosen_key == "reset" then
           return do_reset()
@@ -1329,7 +1424,7 @@ end
           }
           if raw_value == nil then
             if why == "cancelled" then return end
-            error("input " .. chosen_key .. " failed: " .. tostring(why), 0)
+            ui_failed("input " .. chosen_key, why)
           end
         else
           local items = {}
@@ -1351,7 +1446,7 @@ end
           }
           if raw_value == nil then
             if why == "cancelled" then return end
-            error("pick " .. chosen_key .. " failed: " .. tostring(why), 0)
+            ui_failed("pick " .. chosen_key, why)
           end
         end
       end

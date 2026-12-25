@@ -755,4 +755,17 @@ for _, typed in ipairs({ "/w/proj/", "../proj", "." }) do
   check("workspace=" .. typed .. " finds the folder's chats", has_item(last_items, PROJ2) ~= nil)
 end
 
+-- A Rex server started inside an agent hands its chat variable to every pane. It is
+-- told apart by the process that started the pane, not by this process's variables.
+ps_out = table.concat({
+  "  10   1 rex server CLAUDE_CODE_SESSION_ID=leaked-1",
+  "  20  10 sleep 600 REX_BLOCK=blk-plain CLAUDE_CODE_SESSION_ID=leaked-1",
+  "  30  10 env sleep 600 REX_BLOCK=blk-chat CLAUDE_CODE_SESSION_ID=real-chat-1",
+  "  31  30 git status REX_BLOCK=blk-chat CLAUDE_CODE_SESSION_ID=real-chat-1",
+}, "\n") .. "\n"
+local from_env = require("rex_atuin.links").chats_from_env({ { block_id = "blk-plain" }, { block_id = "blk-chat" } })
+check("a chat variable the Rex server carries links no pane; a pane's own still does",
+  from_env["blk-plain"] == nil and from_env["blk-chat"] and from_env["blk-chat"].chat_id == "real-chat-1",
+  from_env["blk-plain"] and from_env["blk-plain"].chat_id)
+
 print(string.format("RESUME_UNIT_OK (%d checks)", passed))
