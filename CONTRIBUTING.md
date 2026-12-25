@@ -3,8 +3,11 @@
 ```sh
 bash tests/smoke.sh     # rex config check + Lua unit checks against a fake atuin
 bash tests/e2e.sh       # real atuin 18.x on Linux in Docker (all 7 actions + edge cases, no network, throwaway HOME)
-bash tests/e2e_rex.sh   # isolated disposable real Rex server on macOS (all 7 actions end-to-end)
+bash tests/e2e_rex.sh   # isolated disposable real Rex server, fake atuin (all 7 actions end-to-end)
+bash tests/e2e_real.sh  # the same disposable Rex server with the real atuin: history, KV, daemon, threads, links
 ```
+
+`tests/e2e_real.sh` is where the two real programs meet. It needs `rex`, `atuin` 18.x, `jq`, `python3` and `bash`, and runs in a throwaway `HOME` with its own Atuin store and daemon. It covers what a fake on either side can't: commands replayed byte-exact into panes, settings and handoffs in the real KV store (also while the store is locked), chats pushed to a real daemon and resumed through `atuin resume --print`, pane links read from real `ps`, and recovery from a hung `atuin`, a moved binary, a killed daemon and a damaged links file. `mise run e2e-real` runs it.
 
 The e2e run never touches your host's Atuin data.
 

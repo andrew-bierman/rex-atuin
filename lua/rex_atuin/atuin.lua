@@ -50,50 +50,74 @@ local function resolve_bin(bin)
   return bin
 end
 
-local EXEC_TIMEOUT = 15
+-- A binary that is gone: not on PATH, or a remembered path that was since moved or removed.
+local function missing_binary(xerr)
+  local msg = tostring(xerr or "")
+  return msg:find("executable file not found", 1, true) ~= nil
+    or msg:find("no such file or directory", 1, true) ~= nil
+end
 
-local function exec_capture(argv)
+-- opts.timeout: seconds before rex.exec gives up (default 15).
+local function exec_capture(argv, opts)
   -- Inside Rex, prefer rex.exec (no shell, structured stdout/stderr/code, bounded timeout).
   -- Note: rex.exec is a callable table in Rex, so check ~= nil rather than type == "function".
   if type(rex) == "table" and rex.exec ~= nil then
+    local timeout = opts and opts.timeout or 15
     if argv[1] == "atuin" then resolve_bin(argv[1]) end
     local run_argv = argv
     if resolved_bins[argv[1]] then
       run_argv = { resolved_bins[argv[1]] }
       for i = 2, #argv do run_argv[i] = argv[i] end
     end
-    local r, xerr = rex.exec(run_argv, { timeout = EXEC_TIMEOUT })
-    if not r and tostring(xerr or ""):find("executable file not found", 1, true) then
+    local r, xerr = rex.exec(run_argv, { timeout = timeout })
+    if not r and missing_binary(xerr) then
+      -- The remembered path may be stale (atuin reinstalled somewhere else): look again.
+      resolved_bins[argv[1]] = nil
       local alt = resolve_bin(argv[1])
-      if alt ~= argv[1] then
+      if alt ~= run_argv[1] then
         run_argv = { alt }
         for i = 2, #argv do run_argv[i] = argv[i] end
-        r, xerr = rex.exec(run_argv, { timeout = EXEC_TIMEOUT })
+        r, xerr = rex.exec(run_argv, { timeout = timeout })
       end
     end
     if not r then
       return nil, tostring(xerr or "rex.exec failed")
     end
-    if r.timed_out then
-      -- Its partial stdout can be megabytes of chat JSON, not a reason.
-      return nil, "timed out after " .. EXEC_TIMEOUT .. "s"
-    end
     if not r.ok then
-      local why = (r.stderr and r.stderr ~= "" and r.stderr) or (r.stdout and r.stdout ~= "" and r.stdout) or ("exit " .. tostring(r.code))
-      return nil, tostring(why):gsub("%s+$", "")
+      -- A command cut short leaves part of its output behind; that is not the reason.
+      local why
+      if r.timed_out then
+        why = "timed out after " .. tostring(timeout) .. "s"
+      elseif r.stderr and r.stderr ~= "" then
+        why = M.clip(r.stderr, 2000)
+      elseif r.signal and r.signal ~= "" then
+        why = "killed by signal " .. tostring(r.signal)
+      elseif r.stdout and r.stdout ~= "" then
+        why = M.clip(r.stdout, 2000)
+      else
+        why = "exit " .. tostring(r.code)
+      end
+      return nil, (tostring(why):gsub("%s+$", ""))
     end
     return r.stdout or "", nil
   end
 
+  -- Lua 5.1 and LuaJIT don't report a command's exit status from close(), so print it.
   local cmd = M.join_argv(argv) .. " 2>/dev/null"
-  local fh, err = io.popen(cmd, "r")
+  local fh, err = io.popen(cmd .. "; printf '\\n__RC__:%d' $?", "r")
   if not fh then
     return nil, tostring(err)
   end
-  local out = fh:read("*a") or ""
-  local ok, _, code = fh:close()
-  if not ok and code ~= 0 then
-    return nil, string.format("command failed (%s): %s", tostring(code), cmd)
+  local raw = fh:read("*a") or ""
+  fh:close()
+  local out, code = raw:match("^(.*)\n__RC__:(%d+)$")
+  if not out then
+    return nil, "command failed: " .. cmd
+  end
+  if tonumber(code) ~= 0 then
+    -- Same words as the rex.exec path, so callers can tell a quiet exit 1 apart.
+    if out == "" then return nil, "exit " .. code end
+    return nil, (out:gsub("%s+$", ""))
   end
   return out, nil
 end
@@ -170,6 +194,8 @@ function M.recent_history(cfg, cwd, opts)
   if opts.failed_only then
     argv[#argv + 1] = "--exclude-exit"
     argv[#argv + 1] = "0"
+    -- A command still running (or whose shell died before it ended) has exit -1; it did not fail.
+    argv[#argv + 1] = "--exclude-exit=-1"
   end
   argv[#argv + 1] = "--limit"
   argv[#argv + 1] = tostring(opts.limit or cfg.history_limit or 8)
@@ -217,10 +243,10 @@ function M.kv_set(cfg, key, value, namespace)
   })
 end
 
-function M.kv_get(cfg, key, namespace)
+function M.kv_get(cfg, key, namespace, opts)
   local out, err = exec_capture({
     cfg.atuin_bin, "kv", "get", "--namespace", namespace or cfg.kv_namespace, key,
-  })
+  }, opts)
   if not out then
     return nil, err
   end
@@ -595,6 +621,9 @@ function M.threads_search(cfg, query, opts)
   return merged, nil
 end
 
+-- Most bytes of one history command kept in a handoff.
+M.HANDOFF_COMMAND_BYTES = 2000
+
 function M.build_handoff_payload(cfg, meta)
   local lines = {
     "# Rex + Atuin Harness Handoff",
@@ -624,7 +653,13 @@ function M.build_handoff_payload(cfg, meta)
     lines[#lines + 1] = "## Recent Commands"
     for i, item in ipairs(meta.history) do
       if i > (cfg.history_limit or 8) then break end
-      lines[#lines + 1] = string.format("[%s] %s", tostring(item.exit), tostring(item.command))
+      -- The payload is one argv entry of `atuin kv set`; a huge pasted command must not
+      -- push it past the OS argument limit.
+      local command = tostring(item.command)
+      if #command > M.HANDOFF_COMMAND_BYTES then
+        command = M.clip(command, M.HANDOFF_COMMAND_BYTES) .. " ...(clipped)"
+      end
+      lines[#lines + 1] = string.format("[%s] %s", tostring(item.exit), command)
     end
   end
   return table.concat(lines, "\n")
@@ -738,8 +773,8 @@ M.SETTINGS_KEY = "settings/overrides"
 
 -- Returns the saved overrides, {} when none are saved (`atuin kv get` prints
 -- nothing and exits 0 for a missing key), or nil and an error when unreadable.
-function M.settings_load(cfg)
-  local raw, err = M.kv_get(cfg, M.SETTINGS_KEY)
+function M.settings_load(cfg, opts)
+  local raw, err = M.kv_get(cfg, M.SETTINGS_KEY, nil, opts)
   if not raw then return nil, err end
   if raw == "" then return {}, nil end
   local decoded = json_decode(raw)

@@ -96,16 +96,22 @@ local function json()
   return type(rex) == "table" and type(rex.json) == "table" and rex.json or nil
 end
 
+-- Returns the records. A file that exists but can't be read gives {} plus an error,
+-- so a caller never mistakes it for an empty store and saves over it.
 function M.load(path)
-  local fh = io.open(path or M.path(), "r")
-  if not fh then return {} end
+  local fh, oerr, errno = io.open(path or M.path(), "r")
+  if not fh then
+    -- Lua says "No such file or directory"; Rex's io says "no such file or directory".
+    if errno == 2 or tostring(oerr):lower():find("no such file", 1, true) then return {} end
+    return {}, tostring(oerr or "unreadable")
+  end
   local j = json()
   local out = {}
   for line in fh:lines() do
     if line ~= "" and j then
       local ok, rec = pcall(j.decode, line)
+      -- Other tools write this file too: keep only lines of the expected shape and names that are text.
       if ok and type(rec) == "table" and type(rec.block_id) == "string" and type(rec.chat_id) == "string" then
-        -- Other tools write this file too: keep only names that are text.
         local names = {}
         for _, n in ipairs(type(rec.names) == "table" and rec.names or {}) do
           if type(n) == "string" then names[#names + 1] = n end
@@ -134,7 +140,10 @@ function M.save(records, path)
   if not fh then return nil, err end
   local wok, werr = true, nil
   for i = start, #records do
-    wok, werr = fh:write(j.encode(records[i]), "\n")
+    -- An empty Lua table encodes as {}, and readers expect a list of names or none.
+    local rec = records[i]
+    if type(rec.names) == "table" and #rec.names == 0 then rec.names = nil end
+    wok, werr = fh:write(j.encode(rec), "\n")
     if not wok then break end
   end
   local cok, cerr = fh:close()
@@ -288,7 +297,9 @@ function M.chats_from_env(blocks)
     if blk and want[blk] and not out[blk] then
       for _, e in ipairs(M.SESSION_ENV) do
         local id = line:match("%f[%w_]" .. e.var .. "=([%w%-_]+)")
-        if id and id ~= "" then
+        -- A Rex server started from inside an agent hands that agent's variable to
+        -- every pane; it says nothing about what a pane runs.
+        if id and id ~= "" and id ~= os.getenv(e.var) then
           out[blk] = { harness = e.harness, chat_id = id, source = "env:" .. e.var }
           break
         end
@@ -318,7 +329,8 @@ local hostname = M.hostname
 function M.sweep(opts)
   opts = opts or {}
   local path = opts.path or M.path()
-  local records = opts.records or M.load(path)
+  local records, load_err = opts.records, nil
+  if not records then records, load_err = M.load(path) end
   local blocks, complete = opts.blocks, opts.complete
   if not blocks then blocks, complete = M.blocks() end
   if complete == nil then complete = true end
@@ -422,7 +434,12 @@ function M.sweep(opts)
     end
   end
 
-  if opts.save ~= false then
+  if load_err then
+    -- Saving what little is known now would replace every link in the unreadable file.
+    if type(rex) == "table" and rex.log ~= nil then
+      rex.log("rex-atuin: links not saved, could not read " .. tostring(path) .. ": " .. load_err)
+    end
+  elseif opts.save ~= false then
     -- Another writer (the recorder or a second Resume) may have saved since we loaded:
     -- keep the links it added.
     if not opts.records then

@@ -240,12 +240,21 @@ end
 
 -- One thread by exact ID or unique ID prefix (session/thread ID or Atuin ID).
 -- `atuin threads show` resolves both kinds of ID; search also matches a session ID inside text.
--- Two agents can share a session ID: harness says which one is meant, else the newest wins.
+-- Two agents can share a session ID: opts.harness (or a string opts) says which one is meant, else the newest wins.
+-- opts.recent = false skips the read of recent chats (the caller already has them).
 -- Without a match, returns nil, the number of chats sharing the prefix, and any Atuin error.
-function M.lookup(cfg, id, harness)
-  id = trim(id):lower()
+function M.lookup(cfg, id, opts)
+  local harness = type(opts) == "string" and opts or (type(opts) == "table" and opts.harness or nil)
+  local skip_recent = type(opts) == "table" and opts.recent == false
+  local given = trim(id)
+  id = given:lower()
   if id == "" then return nil end
-  local shown, said = show(cfg, id)
+  -- Atuin compares IDs exactly, so try the ID as typed before its lower-case form.
+  local shown, said = show(cfg, given)
+  if not shown and given ~= id then
+    local lshown, lsaid = show(cfg, id)
+    shown, said = lshown, lsaid or said
+  end
   if shown then return shown end
   if said and said:find("more than one agent", 1, true) then
     local best
@@ -259,12 +268,25 @@ function M.lookup(cfg, id, harness)
     end
     if best then return best end
   end
-  local out, err = atuin.exec({ cfg.atuin_bin, "threads", "search", "--limit", "20", "--style", "json", "--", id })
-  local hits = {}
-  for _, r in ipairs(out and rows_from(out) or {}) do
-    local sid, aid = tostring(r.session_id):lower(), tostring(r.atuin_id):lower()
-    if sid == id or aid == id then return r end
-    if sid:sub(1, #id) == id or aid:sub(1, #id) == id then hits[#hits + 1] = r end
+  local hits, seen = {}, {}
+  local function scan(rows)
+    for _, r in ipairs(rows or {}) do
+      local sid, aid = tostring(r.session_id):lower(), tostring(r.atuin_id):lower()
+      if sid == id or aid == id then return r end
+      if (sid:sub(1, #id) == id or aid:sub(1, #id) == id) and not seen[sid] then
+        seen[sid] = true
+        hits[#hits + 1] = r
+      end
+    end
+  end
+  local out, err = atuin.exec({ cfg.atuin_bin, "threads", "search", "--limit", "20", "--style", "json", "--", given })
+  local exact = scan(out and rows_from(out))
+  if exact then return exact end
+  -- A prefix several chats share is in no message text, so search finds none of them
+  -- (and `threads show` refuses it): read the recent chats to tell "none" from "several".
+  if #hits == 0 and M.looks_like_id(id) and not skip_recent then
+    exact = scan(from_atuin(cfg, {}, RECENT_ROWS))
+    if exact then return exact end
   end
   if #hits == 1 then return hits[1] end
   -- A search that finds nothing can exit 1 and print nothing.
@@ -365,7 +387,7 @@ function M.find(cfg, query, opts)
     if recent[id] then return recent[id] end
     if lookups >= MAX_LOOKUPS then return nil end
     lookups = lookups + 1
-    return (M.lookup(cfg, id, harness))
+    return (M.lookup(cfg, id, { harness = harness, recent = false }))
   end
 
   -- Rex names and block IDs: a closed pane's old name still finds its chat.
@@ -483,10 +505,16 @@ fail() {
   if [ -t 0 ]; then printf 'Press Enter to close this pane. ' >&2; read -r _ || :; fi
   exit 1
 }
-errdir=${XDG_CACHE_HOME:-$HOME/.cache}/rex-atuin
-mkdir -p "$errdir" 2>/dev/null
-errf=$errdir/resume.$$.err
-if out=$("$1" resume --print "$2" 2>"$errf"); then
+# Atuin's error text is kept in a file to tell the sync refusal apart. A cache folder
+# that can't be written must not stop the resume itself.
+errf=
+for errdir in "${XDG_CACHE_HOME:-$HOME/.cache}/rex-atuin" "${TMPDIR:-/tmp}"; do
+  mkdir -p "$errdir" 2>/dev/null
+  if (: >"$errdir/resume.$$.err") 2>/dev/null; then errf=$errdir/resume.$$.err; break; fi
+done
+if [ -z "$errf" ]; then
+  out=$("$1" resume --print "$2") || fail "atuin resume failed"
+elif out=$("$1" resume --print "$2" 2>"$errf"); then
   rm -f "$errf"
 elif grep -qF "messages sync hasn't got" "$errf" 2>/dev/null; then
   rm -f "$errf"

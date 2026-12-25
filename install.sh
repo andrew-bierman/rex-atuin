@@ -26,10 +26,24 @@ USAGE
   command -v atuin >/dev/null || echo "warning: atuin not found on PATH (18.x needed at runtime)" >&2
 
   mkdir -p "$config_dir/plugins"
-  if [ -d "$plugin_dir/.git" ]; then
+  # A usable checkout is its own git top level. An install cut off mid-clone leaves a
+  # folder that is not one (git would look in a parent repository instead).
+  if [ -d "$plugin_dir" ] &&
+    [ "$(git -C "$plugin_dir" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$plugin_dir" && pwd -P)" ] &&
+    git -C "$plugin_dir" rev-parse -q --verify HEAD >/dev/null 2>&1; then
     git -C "$plugin_dir" fetch -q --tags origin
   else
-    git clone -q "$repo_url" "$plugin_dir"
+    if [ -e "$plugin_dir" ]; then
+      local aside
+      aside="$plugin_dir.broken.$(date +%s).$$"
+      mv "$plugin_dir" "$aside"
+      echo "==> $plugin_dir was not a usable checkout (an interrupted install?); moved it to $aside" >&2
+    fi
+    # Clone beside the target and move it in, so an interrupted clone leaves nothing half-made there.
+    local staging="$plugin_dir.clone.$$"
+    rm -rf "$staging"
+    git clone -q "$repo_url" "$staging" || { rm -rf "$staging"; return 1; }
+    mv "$staging" "$plugin_dir"
   fi
 
   local ref="${REF:-$(git -C "$plugin_dir" -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n1 || true)}"
@@ -44,7 +58,7 @@ USAGE
   echo "==> installed rex-atuin $ref ($(git -C "$plugin_dir" rev-parse --short HEAD)) in $plugin_dir"
 
   # Match a real require, not a commented-out mention.
-  if [ -f "$init" ] && grep -Eq '^[^-]*plugins\.rex-atuin' "$init"; then
+  if [ -f "$init" ] && grep -Eq '^[^-]*(plugins\.rex-atuin|rex-atuin/init\.lua)' "$init"; then
     echo "==> init.lua already loads rex-atuin; left unchanged"
   else
     cat >> "$init" <<'LUA'
