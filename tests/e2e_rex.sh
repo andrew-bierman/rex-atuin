@@ -123,7 +123,9 @@ case "\${1:-}" in
         printf '  Description: Run fleet health checks\n'
         ;;
       run)
-        printf 'SCRIPT:%s|PWD:%s\n' "\${3:-}" "\$PWD" >> "\$LAUNCH_LOG"
+        shift 2
+        if [[ "\${1:-}" == "--" ]]; then shift; fi
+        printf 'SCRIPT:%s|PWD:%s\n' "\${1:-}" "\$PWD" >> "\$LAUNCH_LOG"
         exit 0
         ;;
     esac
