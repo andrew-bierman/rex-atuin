@@ -16,3 +16,7 @@ The e2e run never touches your host's Atuin data.
 Run `scripts/e2e` with Rex 1.0.1, Atuin and `atuin-server` 18.26.0, Python 3.9+, Bash, Git and `jq`. The encrypted transfer uses a loopback server, two account homes and two private Rex servers. The test checks the converted Codex transcript and intercepts the final CLI invocation before any model runs.
 
 For an opt-in production sync drill run `python3 -I tests/two-box.py SSH_HOST` with a trusted SSH peer and both Atuin daemons running. It streams the checkout's Lua files and test worker to the peer. It creates a synthetic Antigravity thread and history marker in the synced account, deletes its temporary KV key on success, and never prints account data. The thread and marker remain searchable.
+
+# Releasing
+
+Bump `M.version` in [lua/rex_atuin/init.lua](lua/rex_atuin/init.lua) in a PR. After it merges and CI passes on `main`, the `release` job tags that commit `vX.Y.Z` and publishes a GitHub release with generated notes. `install.sh` and Amber version ranges pick up the new tag, so merge a bump only when `main` is ready to ship.
