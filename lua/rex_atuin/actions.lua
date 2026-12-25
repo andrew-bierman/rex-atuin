@@ -16,6 +16,30 @@ local function sync_settings(cfg)
   return nil
 end
 
+-- Linux reports a removed folder as "<path> (deleted)". The suffix is not part of the
+-- path: left in, it ends up in history searches, handoff keys and new panes' folders.
+local function without_deleted_mark(cwd)
+  local gone = cwd:match("^(.*) %(deleted%)$")
+  if gone and gone ~= "" and not chats.dir_exists(cwd) then return gone end
+  return cwd
+end
+
+-- One settings change at a time: Rex runs actions side by side, and two saves of the
+-- same KV value would each write what they read, losing the other's key.
+local settings_busy = false
+local function settings_locked(fn)
+  local waited = 0
+  while settings_busy and waited < 200 and type(rex) == "table" and rex.exec ~= nil do
+    rex.exec({ "/bin/sleep", "0.05" }, { timeout = 2 })
+    waited = waited + 1
+  end
+  settings_busy = true
+  local ok, res = pcall(fn)
+  settings_busy = false
+  if not ok then error(res, 0) end
+  return res
+end
+
 local function pane_cwd(ctx)
   if not ctx or not ctx.session_id or not ctx.block_id then
     return os.getenv("PWD") or ""
@@ -30,7 +54,7 @@ local function pane_cwd(ctx)
     or (res.child and res.child.cwd)
   )
   if cwd and cwd ~= "" then
-    return cwd
+    return without_deleted_mark(cwd)
   end
   local pwd_res = rex.call(TERMINAL .. ".pwd", {
     session_id = ctx.session_id,
@@ -177,12 +201,26 @@ local function build_block_options(argv, cwd, opts)
   return block_opts
 end
 
--- A typed newline runs the line and a tab completes. Bracketed paste makes the
--- shell take both as text; an ESC inside the command could end the paste early,
--- so drop it.
+-- A typed newline runs the line, a typed tab asks the shell to complete a word (so
+-- it never reaches the command), and other control bytes are editing keys: ^O runs
+-- the line, ^C discards it. Bracketed paste makes the shell take text as it is. An
+-- ESC inside could end the paste early, so every control byte but tab and newline
+-- is dropped.
+local function bracketed(text)
+  return "\27[200~" .. text:gsub("[\1-\8\11-\31\127]", "") .. "\27[201~"
+end
+
 local function paste_data(command)
-  if not command:find("[\r\n\t]") then return command end
-  return "\27[200~" .. command:gsub("\27", "") .. "\27[201~"
+  if not command:find("%c") then return command end
+  return bracketed(command)
+end
+
+-- A command line typed into a pane, ending in Enter. Newlines inside quotes are
+-- fine typed; any other control character needs the paste form.
+local function typed_line(cmdline)
+  if cmdline:find("[\1-\9\11\12\14-\31\127]") then return bracketed(cmdline) .. "\r" end
+  return cmdline .. "\r"
+end
 end
 
 local function split_or_open(cfg, ctx, target, argv, cwd, opts)
@@ -201,12 +239,10 @@ local function split_or_open(cfg, ctx, target, argv, cwd, opts)
     local cd = cwd and cwd ~= "" and cwd ~= pane_cwd(ctx) and cwd or nil
     local cmdline = format_same_pane_cmd(argv, opts and opts.env, cd)
     if cmdline ~= "" then
-      -- A typed tab is a completion key; pasted, it is text.
-      if cmdline:find("\t", 1, true) then cmdline = paste_data(cmdline) end
       local _, err = rex.call(TERMINAL .. ".write", {
         session_id = ctx.session_id,
         block_id = ctx.block_id,
-        args = { data = cmdline .. "\r" },
+        args = { data = typed_line(cmdline) },
       })
       if err then error(err, 0) end
     end
@@ -469,8 +505,13 @@ function M.define(cfg)
       if not key then return end
       local cwd = pane_cwd(ctx)
       local handoff_key, kv_err = save_handoff(cfg, ctx, cwd, nil, key, args.note, settings_err)
-      if kv_err and type(rex) == "table" and rex.log ~= nil then
-        rex.log("warn", "rex-atuin: kv_set skipped (" .. tostring(kv_err) .. ")")
+      if kv_err then
+        if type(rex) == "table" and rex.log ~= nil then
+          rex.log("warn", "rex-atuin: kv_set skipped (" .. tostring(kv_err) .. ")")
+        end
+        -- Nothing was saved under this key now: the new agent must not be pointed at
+        -- whatever an earlier handoff left there.
+        handoff_key = nil
       end
       local launch_argv
       if args.thread and args.thread ~= "" then
@@ -491,6 +532,9 @@ function M.define(cfg)
       out.model = model
       out.profile = via_profile
       out.handoff_key = handoff_key
+      if kv_err then
+        out.handoff_error = "handoff not saved: " .. tostring(kv_err):match("^[^\n]*")
+      end
       if args.thread and args.thread ~= "" then
         out.thread_id = args.thread
       end
@@ -556,6 +600,10 @@ function M.define(cfg)
     keywords = "atuin kv handoff sync resume cross machine",
     args = { key = "string?", save = "boolean?", target = "string?", note = "string?", delete = "boolean?" },
     run = function(ctx, args)
+      -- Atuin would read such a key as one of its own options.
+      if args.key and args.key:sub(1, 1) == "-" then
+        error("invalid handoff key: " .. args.key .. " (a key cannot start with -)", 0)
+      end
       local settings_err = sync_settings(cfg)
       local cwd = pane_cwd(ctx)
       if args.save then
@@ -723,6 +771,7 @@ function M.define(cfg)
         end
       end
       local rec = rows[tonumber(idx)]
+      if not rec then error("unknown history row: " .. tostring(idx), 0) end
       local target = args.target or cfg.target
       local action, awhy = rex.ui.pick{
         title = one_line(rec.command),
@@ -1124,7 +1173,8 @@ end
       elseif plain and chosen_row.open then
         -- Changed in the last few minutes and no open Rex pane is linked to it: it may still
         -- be running somewhere Rex can't see.
-        doubt = "this chat changed " .. chats.age(chosen_row.updated_at) .. " ago and no open Rex pane is linked to it"
+        local age = chats.age(chosen_row.updated_at)
+        doubt = "this chat changed " .. (age == "now" and "just now" or (age .. " ago")) .. " and no open Rex pane is linked to it"
       end
 
       -- It ran on another machine: resume it there.
@@ -1209,7 +1259,10 @@ end
 
       local function do_reset()
         config.apply_overrides(cfg, {})
-        local _, rerr = atuin.settings_reset(cfg)
+        local rerr = settings_locked(function()
+          local _, e = atuin.settings_reset(cfg)
+          return e
+        end)
         if rerr and type(rex) == "table" and rex.log ~= nil then
           rex.log("warn", "rex-atuin: settings reset kv_delete warning (" .. tostring(rerr) .. ")")
         end
@@ -1309,22 +1362,25 @@ end
         error(verr, 0)
       end
 
-      -- Read again: another machine may have saved while the picker was open. Change
-      -- only this key, and keep keys a newer version of the plugin wrote.
-      local serr
-      local saved, load_err = atuin.settings_load(cfg)
-      if saved then
-        saved[chosen_key] = val
-        config.apply_overrides(cfg, saved)
-        local _
-        _, serr = atuin.settings_save(cfg, saved)
-      else
-        -- Saving now would replace synced settings this machine never read.
-        serr = "synced settings could not be read: " .. tostring(load_err)
-        local overrides = copy(cfg._overrides)
-        overrides[chosen_key] = val
-        config.apply_overrides(cfg, overrides)
-      end
+      -- All settings are one KV value, so a save writes every key. Read the value
+      -- again right before writing and change only this key: another action (or the
+      -- time spent in the pickers above) may have saved a different key since, and
+      -- keep keys a newer version of the plugin wrote.
+      local serr = settings_locked(function()
+        local saved, load_err = atuin.settings_load(cfg)
+        if saved then
+          saved[chosen_key] = val
+          config.apply_overrides(cfg, saved)
+          local _, save_err = atuin.settings_save(cfg, saved)
+          return save_err
+        else
+          -- Saving now would replace synced settings this machine never read.
+          local overrides = copy(cfg._overrides)
+          overrides[chosen_key] = val
+          config.apply_overrides(cfg, overrides)
+          return "synced settings could not be read: " .. tostring(load_err)
+        end
+      end)
       local message = chosen_key .. " = " .. tostring(val)
       if cfg[chosen_key] ~= val then
         message = message .. " on other machines; init.lua keeps " .. tostring(cfg[chosen_key]) .. " here"
