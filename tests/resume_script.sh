@@ -45,6 +45,24 @@ case "$out" in *"could not reach the sync server"*"rex-atuin: atuin resume faile
 case "$out" in *"agent args"*) echo "other failure: --as-is fallback ran: $out" >&2; exit 1 ;; esac
 if ls "$DIR/cache/rex-atuin/"*.err >/dev/null 2>&1; then echo "resume left its error file behind" >&2; exit 1; fi
 
+# A cache folder that can't be written must not stop the resume.
+if [ "$(id -u)" != 0 ]; then
+  mkdir -p "$DIR/ro-cache" "$DIR/tmp"
+  chmod 500 "$DIR/ro-cache"
+  fake_atuin plain
+  out="$( (cd "$DIR/start" && XDG_CACHE_HOME="$DIR/ro-cache" TMPDIR="$DIR/tmp" PATH="$DIR/bin:$PATH" /bin/sh -c "$SCRIPT" rex-atuin "$DIR/bin/atuin" abc-123 </dev/null 2>&1) || true)"
+  case "$out" in *"agent args: --resume abc-123 | pwd: $DIR/start"*) ;; *) chmod 700 "$DIR/ro-cache"; echo "read-only cache: expected the agent to start, got: $out" >&2; exit 1 ;; esac
+  # Nowhere at all to keep Atuin's error text: still resume, and still show a failure.
+  chmod 500 "$DIR/tmp"
+  out="$( (cd "$DIR/start" && XDG_CACHE_HOME="$DIR/ro-cache" TMPDIR="$DIR/tmp" PATH="$DIR/bin:$PATH" /bin/sh -c "$SCRIPT" rex-atuin "$DIR/bin/atuin" abc-123 </dev/null 2>&1) || true)"
+  case "$out" in *"agent args: --resume abc-123 | pwd: $DIR/start"*) ;; *) chmod 700 "$DIR/ro-cache" "$DIR/tmp"; echo "no writable folder: expected the agent to start, got: $out" >&2; exit 1 ;; esac
+  fake_atuin broken
+  out="$( (cd "$DIR/start" && XDG_CACHE_HOME="$DIR/ro-cache" TMPDIR="$DIR/tmp" PATH="$DIR/bin:$PATH" /bin/sh -c "$SCRIPT" rex-atuin "$DIR/bin/atuin" abc-123 </dev/null 2>&1) || true)"
+  chmod 700 "$DIR/ro-cache" "$DIR/tmp"
+  case "$out" in *"could not reach the sync server"*"rex-atuin: atuin resume failed"*) ;; *) echo "no writable folder: expected Atuin's error, got: $out" >&2; exit 1 ;; esac
+  if ls "$DIR/tmp/"*.err >/dev/null 2>&1; then echo "resume left its error file in TMPDIR" >&2; exit 1; fi
+fi
+
 fake_atuin evil
 out="$(run)"
 case "$out" in *"unexpected resume command"*) ;; *) echo "injection: expected refusal, got: $out" >&2; exit 1 ;; esac

@@ -221,7 +221,6 @@ local function typed_line(cmdline)
   if cmdline:find("[\1-\9\11\12\14-\31\127]") then return bracketed(cmdline) .. "\r" end
   return cmdline .. "\r"
 end
-end
 
 local function split_or_open(cfg, ctx, target, argv, cwd, opts)
   local mode = target or cfg.target or "split"

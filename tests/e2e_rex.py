@@ -64,6 +64,9 @@ def run(root, binary, fixture):
 
     require_unreachable()
     server_env = dict(env, PATH="/usr/bin:/bin")
+    # Extra variables for the server alone (a JSON object), e.g. to start it the way
+    # a Rex server started from inside an agent's shell would be.
+    server_env.update(json.loads(os.environ.get("REX_E2E_SERVER_ENV") or "{}"))
     with (root / "rex.log").open("w+") as log:
         server = subprocess.Popen(
             [binary, "--autostart=false", "server", "run", "--listen", endpoint,
@@ -88,9 +91,14 @@ def run(root, binary, fixture):
                 fixture, env=env, stdin=subprocess.DEVNULL, start_new_session=True,
             )
             try:
-                status = process.wait(timeout=180)
+                status = process.wait(timeout=int(os.environ.get("REX_E2E_TIMEOUT") or 180))
             finally:
                 stop(process)
+                # Anything the fixture left running (a daemon it started) goes with it.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             if json.loads(request("session", "ls", "--json").stdout)["sessions"]:
                 raise RuntimeError("The E2E fixture left sessions behind")
         except (RuntimeError, subprocess.SubprocessError):

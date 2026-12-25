@@ -50,4 +50,6 @@ dofile(plugin_root .. "/init.lua").setup({
   split_ratio = 0.5,
   history_limit = 8,
   exclude_subagents = true,
+  -- Atuin only: a `chat` helper on the developer's PATH must not answer for it.
+  chat_bin = false,
 })

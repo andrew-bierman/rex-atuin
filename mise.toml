@@ -13,3 +13,11 @@ run = "mkdir -p $TMPDIR && bash tests/smoke.sh"
 [tasks.e2e]
 description = "Run the real-atuin e2e tests in a network-less, read-only Docker container"
 run = "bash tests/e2e.sh"
+
+[tasks.e2e-real]
+description = "Run the real-Rex + real-atuin e2e tests against a disposable Rex server and a throwaway Atuin store"
+run = "bash tests/e2e_real.sh"
+
+[tasks.e2e-rex]
+description = "Run every isolated real-Rex suite (what CI runs in the e2e job)"
+run = "scripts/e2e"

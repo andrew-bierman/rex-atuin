@@ -130,6 +130,26 @@ if [ -n "$LUA_BIN" ]; then
   [ -f "$INSTALL_CFG/plugins/rex-atuin/lua/rex_atuin/init.lua" ] || { echo "install.sh: plugin not cloned" >&2; exit 1; }
   grep -q '^-- user line$' "$INSTALL_CFG/init.lua" || { echo "install.sh: clobbered init.lua" >&2; exit 1; }
   [ "$(grep -c 'plugins.rex-atuin' "$INSTALL_CFG/init.lua")" = "1" ] || { echo "install.sh: not idempotent" >&2; exit 1; }
+  # An install cut off mid-clone leaves a folder that is not a checkout: the next
+  # run must recover, keep the leftovers aside, and not add a second setup block.
+  for leftover in empty-git no-git; do
+    rm -rf "$INSTALL_CFG/plugins"
+    mkdir -p "$INSTALL_CFG/plugins/rex-atuin"
+    if [ "$leftover" = empty-git ]; then
+      mkdir "$INSTALL_CFG/plugins/rex-atuin/.git"
+    else
+      printf 'half a file\n' > "$INSTALL_CFG/plugins/rex-atuin/init.lua"
+    fi
+    REX_CONFIG_DIR="$INSTALL_CFG" REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" bash "$ROOT/install.sh" >/dev/null 2>&1 ||
+      { echo "install.sh: did not recover from a partial plugin folder ($leftover)" >&2; exit 1; }
+    [ -f "$INSTALL_CFG/plugins/rex-atuin/lua/rex_atuin/init.lua" ] || { echo "install.sh: no checkout after recovery ($leftover)" >&2; exit 1; }
+    ls -d "$INSTALL_CFG/plugins/rex-atuin.broken."* >/dev/null 2>&1 || { echo "install.sh: leftovers were not kept aside ($leftover)" >&2; exit 1; }
+    [ "$(grep -c 'plugins.rex-atuin' "$INSTALL_CFG/init.lua")" = "1" ] || { echo "install.sh: setup block duplicated after recovery" >&2; exit 1; }
+  done
+  # A config that loads the plugin with dofile() already has it: add nothing.
+  printf 'dofile(os.getenv("HOME") .. "/Code/rex-atuin/init.lua").setup{}\n' > "$INSTALL_CFG/init.lua"
+  REX_CONFIG_DIR="$INSTALL_CFG" REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" bash "$ROOT/install.sh" >/dev/null
+  if grep -q 'plugins\.rex-atuin' "$INSTALL_CFG/init.lua"; then echo "install.sh: added a second setup beside dofile()" >&2; exit 1; fi
   echo "INSTALL_SH_OK"
 
   FAKE_EMPTY_SCRIPTS=1 FAKE_EMPTY_KV=1 REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '

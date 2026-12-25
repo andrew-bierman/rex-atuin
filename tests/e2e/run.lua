@@ -52,6 +52,23 @@ for _, h in ipairs(failed_hist or {}) do
 end
 check("recent_history failed_only keeps exit 1 command", has_failed)
 
+-- A command that was started and never ended has exit -1: it did not fail.
+local orphan_dir = demo_dir .. "-orphan"
+sh("mkdir -p " .. orphan_dir)
+sh("cd " .. orphan_dir .. " && atuin history start -- 'sleep 999 orphan'")
+local orphan_all = a.recent_history(cfg, orphan_dir, {})
+local orphan_failed, orphan_err = a.recent_history(cfg, orphan_dir, { failed_only = true })
+check("recent_history sees a command that never ended", #orphan_all == 1 and orphan_all[1].exit == -1)
+check("recent_history failed_only leaves out a command that never ended", #orphan_failed == 0 and orphan_err == nil, orphan_err)
+
+-- No match is a quiet exit 1 from atuin, not an error.
+local none, none_err = a.recent_history(cfg, demo_dir, { query = "no-such-command-anywhere" })
+check("recent_history reports no match as an empty list", #none == 0 and none_err == nil, none_err)
+
+-- A failing command is reported, also under LuaJIT and Lua 5.1 where close() hides the status.
+local bad_out, bad_err = a.exec({ "atuin", "no-such-subcommand" })
+check("a failing atuin command returns an error on the standalone path", bad_out == nil and bad_err ~= nil)
+
 -- A command that spans lines (and holds a tab) must come back whole.
 local multi_dir = demo_dir .. "-multi"
 sh("mkdir -p " .. multi_dir)
@@ -87,9 +104,21 @@ local after_reset = a.settings_load(cfg)
 check("settings_load returns no overrides after reset", type(after_reset) == "table" and next(after_reset) == nil)
 
 local scripts, serr2 = a.scripts_list(cfg)
-check("scripts_list runs on empty store", scripts ~= nil and #scripts == 0, serr2)
+check("scripts_list runs on empty store", scripts ~= nil and #scripts == 0 and serr2 == nil, serr2)
+-- No daemon runs in this container, and threads need one: that must come back as an error.
 local threads_empty, terr = a.threads_list(cfg, 10)
-check("threads_list runs on empty store", threads_empty ~= nil and #threads_empty == 0, terr)
+check("threads_list without a daemon returns no rows and atuin's error", #threads_empty == 0 and terr ~= nil, terr)
+
+-- A real script whose name holds a space, listed by the real CLI.
+write_file("/home/tester/two-words.sh", "#!/bin/sh\necho two-words-ran\n")
+sh("atuin scripts new 'two words' --script /home/tester/two-words.sh --no-edit")
+local real_scripts, rs_err = a.scripts_list(cfg)
+local has_two_words = false
+for _, s in ipairs(real_scripts) do
+  if s.name == "two words" then has_two_words = true end
+end
+check("scripts_list keeps a real script name with a space", has_two_words, rs_err or (real_scripts[1] and real_scripts[1].name))
+sh("atuin scripts delete 'two words' --force")
 
 -- ===========================================================================
 -- Phase 2: All 7 actions end-to-end with Rex runtime harness + real atuin
