@@ -22,6 +22,10 @@ case "\$mode:\$*" in
   plain:*) echo "restored the thread from sync" >&2; echo "cd -- '/last dir' && claude --resume abc-123" ;;
   evil:*) echo "cd -- /x && claude --resume abc && rm -rf \\\$HOME; echo pwned" ;;
   plainevil:*) echo "cd -- /x && claude --resume abc && touch $DIR/pwned-file" ;;
+  quoted:*) echo "cd -- /x && claude --session '/s/--it'\\\\''s a dir--/a b.jsonl' --resume abc-123" ;;
+  quoteevil:*) echo "cd -- /x && claude '\\\\'' '; touch $DIR/pwned-file; '\\\\'' '" ;;
+  subst:*) echo "cd -- /x && claude --resume \"\\\$(touch $DIR/pwned-file)\"" ;;
+  amp:*) echo "cd -- /x && amp threads continue T-abc-123" ;;
   broken:*--as-is*) echo "cd -- /x && claude --resume abc-123" ;;
   broken:*) echo "Error: could not reach the sync server" >&2; exit 1 ;;
 esac
@@ -71,4 +75,23 @@ fake_atuin plainevil
 out="$(run)"
 case "$out" in *"unexpected resume command"*) ;; *) echo "plain-word injection: expected refusal, got: $out" >&2; exit 1 ;; esac
 [ ! -e "$DIR/pwned-file" ] || { echo "plain-word injection ran" >&2; exit 1; }
+
+# Atuin single-quotes a word that needs it (a session file in a folder with a space
+# or a quote): it reaches the agent as one argument.
+fake_atuin quoted
+out="$(run)"
+case "$out" in *"agent args: --session /s/--it's a dir--/a b.jsonl --resume abc-123 | pwd: $DIR/start"*) ;; *) echo "quoted word: expected it whole, got: $out" >&2; exit 1 ;; esac
+# Quotes arranged so a command sits outside them, and a command substitution.
+for mode in quoteevil subst; do
+  fake_atuin "$mode"
+  out="$(run)"
+  case "$out" in *"unexpected resume command"*) ;; *) echo "$mode: expected refusal, got: $out" >&2; exit 1 ;; esac
+  [ ! -e "$DIR/pwned-file" ] || { echo "$mode injection ran" >&2; exit 1; }
+done
+# amp and kiro-cli are agents Atuin resumes too.
+printf '#!/bin/sh\necho "amp args: $*"\n' > "$DIR/bin/amp"
+chmod +x "$DIR/bin/amp"
+fake_atuin amp
+out="$(run)"
+case "$out" in *"amp args: threads continue T-abc-123"*) ;; *) echo "amp: expected the agent to start, got: $out" >&2; exit 1 ;; esac
 echo "RESUME_SCRIPT_OK"

@@ -245,5 +245,12 @@ def main():
         test_public_curl_installer(root, os.environ.get("PATH", os.defpath))
 
 
+def interrupted(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    # Without these a cancelled run skips every finally: the server and scratch stay.
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, interrupted)
     main()

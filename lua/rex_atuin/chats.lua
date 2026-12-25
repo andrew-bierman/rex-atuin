@@ -253,7 +253,9 @@ function M.lookup(cfg, id, opts)
   local shown, said = show(cfg, given)
   if not shown and given ~= id then
     local lshown, lsaid = show(cfg, id)
-    shown, said = lshown, lsaid or said
+    -- Keep "more than one agent": the lower-case form only adds "no thread with id".
+    if not (said and said:find("more than one agent", 1, true)) then said = lsaid or said end
+    shown = lshown
   end
   if shown then return shown end
   if said and said:find("more than one agent", 1, true) then
@@ -331,7 +333,9 @@ local function contains(hay, needle)
 end
 
 local function under(path, dir)
-  return path and dir and dir ~= "" and (path == dir or path:sub(1, #dir + 1) == dir .. "/")
+  if not path or not dir or dir == "" then return false end
+  if dir == "/" then return path:sub(1, 1) == "/" end
+  return path == dir or path:sub(1, #dir + 1) == dir .. "/"
 end
 
 local function agent_matches(harness, want)
@@ -498,7 +502,7 @@ end
 -- the pane open until Enter, so the reason stays on screen. Atuin's command
 -- starts with `cd -- <last folder> &&`; the pane already starts in the chat's
 -- start folder, so only the agent command after the last " && " runs, and only
--- if it is plain words starting with a known agent.
+-- if it is plain or single-quoted words starting with a known agent.
 M.RESUME_SCRIPT = [=[
 fail() {
   echo "rex-atuin: $*" >&2
@@ -507,10 +511,17 @@ fail() {
 }
 # Atuin's error text is kept in a file to tell the sync refusal apart. A cache folder
 # that can't be written must not stop the resume itself.
+# The file is removed when the pane closes mid-resume too. mktemp: a name nobody
+# could have put a link under beforehand.
 errf=
+trap '[ -n "$errf" ] && rm -f "$errf"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 for errdir in "${XDG_CACHE_HOME:-$HOME/.cache}/rex-atuin" "${TMPDIR:-/tmp}"; do
   mkdir -p "$errdir" 2>/dev/null
-  if (: >"$errdir/resume.$$.err") 2>/dev/null; then errf=$errdir/resume.$$.err; break; fi
+  if errf=$(mktemp "$errdir/resume.XXXXXXXX" 2>/dev/null) && [ -n "$errf" ]; then break; fi
+  errf=
 done
 if [ -z "$errf" ]; then
   out=$("$1" resume --print "$2") || fail "atuin resume failed"
@@ -525,11 +536,16 @@ else
 fi
 cmd=$(printf '%s\n' "$out" | tail -n 1)
 cmd=${cmd##*' && '}
-case "$cmd" in
+# Atuin quotes a word that needs it (a session file under a folder with a space) in
+# single quotes, a quote inside as '\''. A whole quoted word is safe as it is; what
+# is left must be plain. (One pattern for the word, as the shell reads it: taking
+# out every '\'' first would hide text the shell runs.)
+plain=$(printf '%s\n' "$cmd" | sed -E "s/'([^']|'\\\\'')*'/Q/g")
+case "$plain" in
   ''|*[!A-Za-z0-9_./:@%+=,\ -]*) fail "unexpected resume command from atuin: $cmd" ;;
 esac
 case "${cmd%% *}" in
-  claude|codex|grok|opencode|agy|antigravity|pi|copilot|hermes|kiro|omp|vibe|gemini) ;;
+  claude|codex|grok|opencode|agy|antigravity|pi|copilot|hermes|kiro|kiro-cli|omp|amp|vibe|gemini) ;;
   *) fail "unexpected resume command from atuin: $cmd" ;;
 esac
 eval "exec $cmd"

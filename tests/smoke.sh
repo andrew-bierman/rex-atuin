@@ -39,7 +39,7 @@ case "${1:-}" in
       get) printf 'harness=codex\ncwd=/tmp/demo\n' ;;
       list)
         if [ "${FAKE_EMPTY_KV:-0}" = "1" ]; then
-          printf 'No keys found\n'
+          : # real atuin prints nothing for an empty namespace
         else
           printf 'handoff/demo\n'
         fi
@@ -150,6 +150,49 @@ if [ -n "$LUA_BIN" ]; then
   printf 'dofile(os.getenv("HOME") .. "/Code/rex-atuin/init.lua").setup{}\n' > "$INSTALL_CFG/init.lua"
   REX_CONFIG_DIR="$INSTALL_CFG" REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" bash "$ROOT/install.sh" >/dev/null
   if grep -q 'plugins\.rex-atuin' "$INSTALL_CFG/init.lua"; then echo "install.sh: added a second setup beside dofile()" >&2; exit 1; fi
+  # A "-" earlier on the line (a hyphen in the home folder), and the README's Amber
+  # spec, both already load the plugin.
+  for existing in 'dofile("/home/first-last/Code/rex-atuin/init.lua").setup({})' '{ "andrew-bierman/rex-atuin", version = "^0.3.0", main = "rex_atuin" },'; do
+    printf '%s\n' "$existing" > "$INSTALL_CFG/init.lua"
+    REX_CONFIG_DIR="$INSTALL_CFG" REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" bash "$ROOT/install.sh" >/dev/null
+    if grep -q 'plugins\.rex-atuin' "$INSTALL_CFG/init.lua"; then echo "install.sh: added a second setup beside: $existing" >&2; exit 1; fi
+  done
+  # A mention inside a comment loads nothing: the block is still added.
+  for commented in '-- require("plugins.rex-atuin").setup({})' "$(printf -- '--[[\nrequire("plugins.rex-atuin").setup({})\n]]')"; do
+    printf '%s\n' "$commented" > "$INSTALL_CFG/init.lua"
+    REX_CONFIG_DIR="$INSTALL_CFG" REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" bash "$ROOT/install.sh" > "$FAKE_BIN/install.out"
+    grep -q 'added the rex-atuin setup block' "$FAKE_BIN/install.out" && [ "$(tail -n 3 "$INSTALL_CFG/init.lua" | head -n 1)" = 'require("plugins.rex-atuin").setup({' ] ||
+      { echo "install.sh: a commented-out mention counted as installed: $commented" >&2; exit 1; }
+  done
+  # An argument is refused, not ignored (REF= picks the version); nothing is installed.
+  rm -rf "$INSTALL_CFG/plugins"
+  for bad_arg in v0.1.0 --ref; do
+    rc=0
+    REX_CONFIG_DIR="$INSTALL_CFG" REPO_URL="$ROOT" bash "$ROOT/install.sh" "$bad_arg" >/dev/null 2>"$FAKE_BIN/install.err" || rc=$?
+    [ "$rc" = 2 ] && grep -q "unknown argument: $bad_arg" "$FAKE_BIN/install.err" && [ ! -e "$INSTALL_CFG/plugins" ] ||
+      { echo "install.sh: argument $bad_arg was not refused (rc=$rc)" >&2; exit 1; }
+  done
+  REX_CONFIG_DIR="$INSTALL_CFG" bash "$ROOT/install.sh" --help | grep -q 'REF=' || { echo "install.sh: --help prints no usage" >&2; exit 1; }
+  [ ! -e "$INSTALL_CFG/plugins" ] || { echo "install.sh: --help installed something" >&2; exit 1; }
+  # A version that does not exist says so, and leaves init.lua alone.
+  printf -- '-- user line\n' > "$INSTALL_CFG/init.lua"
+  rc=0
+  REX_CONFIG_DIR="$INSTALL_CFG" REPO_URL="$ROOT" REF=v99.99.99 bash "$ROOT/install.sh" >/dev/null 2>"$FAKE_BIN/install.err" || rc=$?
+  [ "$rc" = 1 ] && grep -q 'no tag, branch or commit named v99.99.99' "$FAKE_BIN/install.err" ||
+    { echo "install.sh: a missing version was not reported (rc=$rc): $(cat "$FAKE_BIN/install.err")" >&2; exit 1; }
+  [ "$(cat "$INSTALL_CFG/init.lua")" = "-- user line" ] || { echo "install.sh: a failed install changed init.lua" >&2; exit 1; }
+  # Without REX_CONFIG_DIR the config folder follows XDG_CONFIG_HOME, as Rex's does,
+  # and a failed config check shows Rex's own diagnostics.
+  XDG_HOME="$FAKE_BIN/xdg-home"
+  mkdir -p "$XDG_HOME/cfg/rex" "$XDG_HOME/bin"
+  printf '#!/bin/sh\necho "init.lua:3: fake diagnostic from rex"\nexit 1\n' > "$XDG_HOME/bin/rex"
+  chmod +x "$XDG_HOME/bin/rex"
+  rc=0
+  env -u REX_CONFIG_DIR HOME="$XDG_HOME" XDG_CONFIG_HOME="$XDG_HOME/cfg" PATH="$XDG_HOME/bin:$PATH" REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" \
+    bash "$ROOT/install.sh" >/dev/null 2>"$FAKE_BIN/install.err" || rc=$?
+  [ -f "$XDG_HOME/cfg/rex/plugins/rex-atuin/init.lua" ] || { echo "install.sh: did not install under XDG_CONFIG_HOME" >&2; exit 1; }
+  [ "$rc" = 1 ] && grep -q 'fake diagnostic from rex' "$FAKE_BIN/install.err" ||
+    { echo "install.sh: a failed rex config check hid its diagnostics (rc=$rc): $(cat "$FAKE_BIN/install.err")" >&2; exit 1; }
   echo "INSTALL_SH_OK"
 
   FAKE_EMPTY_SCRIPTS=1 FAKE_EMPTY_KV=1 REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '
@@ -157,7 +200,7 @@ if [ -n "$LUA_BIN" ]; then
     local cfg = require("rex_atuin.config").merge({})
     local a = require("rex_atuin.atuin")
     assert(#a.scripts_list(cfg) == 0, "expected No scripts found to parse as empty")
-    assert(#a.kv_list(cfg) == 0, "expected No keys found to parse as empty")
+    assert(#a.kv_list(cfg) == 0, "expected an empty namespace to list no keys")
   '
 
   mkdir -p "$FAKE_BIN/codex"

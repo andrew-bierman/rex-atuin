@@ -96,7 +96,7 @@ case "\${1:-}" in
           esac
         done
         if [[ ! -d "\$KV_DIR/\$ns" ]] || [[ -z "\$(ls -A "\$KV_DIR/\$ns" 2>/dev/null)" ]]; then
-          printf 'No keys found\n'
+          : # real atuin prints nothing for an empty namespace
         else
           for f in "\$KV_DIR/\$ns"/*; do
             basename "\$f" | sed 's|__|/|g'

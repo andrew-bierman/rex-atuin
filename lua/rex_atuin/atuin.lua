@@ -197,8 +197,15 @@ function M.recent_history(cfg, cwd, opts)
     -- A command still running (or whose shell died before it ended) has exit -1; it did not fail.
     argv[#argv + 1] = "--exclude-exit=-1"
   end
+  -- The user's own filter_mode and search_mode are for their interactive search. Here
+  -- they would apply to the throwaway session and to Rex's own folder: "session"
+  -- or "directory" finds nothing, and "prefix" stops matching words inside a command.
+  argv[#argv + 1] = "--filter-mode"
+  argv[#argv + 1] = "global"
+  argv[#argv + 1] = "--search-mode"
+  argv[#argv + 1] = "fuzzy"
   argv[#argv + 1] = "--limit"
-  argv[#argv + 1] = tostring(opts.limit or cfg.history_limit or 8)
+  argv[#argv + 1] = string.format("%d", math.floor(tonumber(opts.limit or cfg.history_limit) or 8))
   -- A command can span lines, so a newline can't end a record.
   argv[#argv + 1] = "--print0"
   argv[#argv + 1] = "--format"
@@ -266,12 +273,11 @@ function M.kv_list(cfg)
   if not out then
     return {}, err
   end
+  -- One key a line, as it is: a key trimmed here would not be found again by get or
+  -- delete. (An empty namespace prints nothing.)
   local keys = {}
-  for _, line in ipairs(split_lines(out)) do
-    local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
-    if trimmed ~= "" and not trimmed:match("^No keys found") then
-      keys[#keys + 1] = trimmed
-    end
+  for line in out:gmatch("[^\n]+") do
+    if line:find("%S") then keys[#keys + 1] = line end
   end
   return keys, nil
 end

@@ -290,16 +290,36 @@ function M.chats_from_env(blocks)
   local want = {}
   for _, b in ipairs(blocks) do want[b.block_id] = true end
   -- BSD-style "e" adds each process's environment after its command (Linux procps and macOS).
-  local r = rex.exec({ "/bin/ps", "-A", "-ww", "-o", "args=", "e" }, { timeout = 5 })
+  local r = rex.exec({ "/bin/ps", "-A", "-ww", "-o", "pid=,ppid=,args=", "e" }, { timeout = 5 })
   if not r or not r.ok then return out, false end
+  local procs, by_pid = {}, {}
   for line in (r.stdout or ""):gmatch("[^\n]+") do
-    local blk = line:match("%f[%w_]REX_BLOCK=(%S+)")
+    local pid, ppid, text = line:match("^%s*(%d+)%s+(%d+)%s+(.*)$")
+    local p = { pid = pid, ppid = ppid, text = text or line }
+    p.block = p.text:match("%f[%w_]REX_BLOCK=(%S+)")
+    procs[#procs + 1] = p
+    if pid then by_pid[pid] = p end
+  end
+  -- A Rex server started from inside an agent hands that agent's variable to every
+  -- pane; it says nothing about what a pane runs. What the server carries is read
+  -- from the process that started a pane's first program. (os.getenv is not enough:
+  -- in `rex do file.lua`, as the recorder runs, it is the typing shell's.)
+  local inherited = {}
+  for _, p in ipairs(procs) do
+    local parent = p.block and p.ppid and by_pid[p.ppid]
+    if parent and parent.block ~= p.block then
+      for _, e in ipairs(M.SESSION_ENV) do
+        local id = parent.text:match("%f[%w_]" .. e.var .. "=([%w%-_]+)")
+        if id then inherited[e.var .. "=" .. id] = true end
+      end
+    end
+  end
+  for _, p in ipairs(procs) do
+    local blk = p.block
     if blk and want[blk] and not out[blk] then
       for _, e in ipairs(M.SESSION_ENV) do
-        local id = line:match("%f[%w_]" .. e.var .. "=([%w%-_]+)")
-        -- A Rex server started from inside an agent hands that agent's variable to
-        -- every pane; it says nothing about what a pane runs.
-        if id and id ~= "" and id ~= os.getenv(e.var) then
+        local id = p.text:match("%f[%w_]" .. e.var .. "=([%w%-_]+)")
+        if id and id ~= "" and id ~= os.getenv(e.var) and not inherited[e.var .. "=" .. id] then
           out[blk] = { harness = e.harness, chat_id = id, source = "env:" .. e.var }
           break
         end
@@ -445,9 +465,21 @@ function M.sweep(opts)
     if not opts.records then
       for _, rec in ipairs(M.load(path)) do
         local key = rec.block_id .. "|" .. rec.chat_id
-        if not by_key[key] then
+        local mine = by_key[key]
+        if not mine then
           records[#records + 1] = rec
           by_key[key] = rec
+        else
+          -- A name it recorded for a pane that has since closed can't be read again.
+          local have = {}
+          mine.names = mine.names or {}
+          for _, n in ipairs(mine.names) do have[n] = true end
+          for _, n in ipairs(rec.names or {}) do
+            if not have[n] then
+              have[n] = true
+              mine.names[#mine.names + 1] = n
+            end
+          end
         end
       end
     end
