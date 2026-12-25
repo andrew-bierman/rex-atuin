@@ -16,17 +16,20 @@ local defined, logs, binds = {}, {}, {}
 local kv, kv_error = {}, nil
 local history, history_result = "0\tt\t1s\t" .. MULTI .. "\0" .. "1\tt\t1s\techo\ttab\0", nil
 local scripts_result, cat = nil, {}
+local calls, proc, missing_dirs, process_cwd = 0, nil, {}, "/w/pane"
 local search_argv, split, window, wrote, picks, last_pick = nil, nil, nil, nil, {}, nil
 
 local function result(out) return { ok = true, code = 0, stdout = out or "", stderr = "" } end
 local function failure(err, code) return { ok = false, code = code or 1, stdout = "", stderr = err or "" } end
 
 local function exec(argv)
+  calls = calls + 1
   local line = table.concat(argv, " ")
   if line:find(" search ", 1, true) then
     search_argv = line
     return history_result or result(history)
   end
+  if argv[1] == "/bin/test" and missing_dirs[argv[3]] then return failure("") end
   if argv[1] == "/bin/cat" then return result(cat[argv[2]:match("[^/]+$")] or "") end
   if argv[2] == "scripts" then return scripts_result or result("No scripts found\n") end
   if argv[2] == "kv" then
@@ -45,7 +48,11 @@ _G.rex = {
   bind = function(key, name) binds[key] = name end,
   action = function(spec) defined[spec.name] = spec end,
   call = function(method, a)
-    if method == "com.superlogical.terminal.process" then return { foreground = { cwd = "/w/pane" } } end
+    if method == "com.superlogical.terminal.process" then
+      local fg = { cwd = process_cwd }
+      for k, v in pairs(proc or {}) do fg[k] = v end
+      return { foreground = fg }
+    end
     if method == "com.superlogical.terminal.write" then wrote = a.args.data end
     return {}
   end,
@@ -69,6 +76,7 @@ local atuin = require("rex_atuin.atuin")
 local ctx = { session_id = "s", block_id = "b1" }
 local function reset() split, window, wrote, picks, last_pick, search_argv = nil, nil, nil, {}, nil, nil end
 local cfg = plugin.setup({ kv_handoff = true })
+check("setup runs no command, so a slow Atuin can't stop init.lua", calls == 0, calls)
 check("valid options log nothing", #logs == 0, logs[1])
 
 -- History -------------------------------------------------------------------
@@ -121,6 +129,76 @@ defined.atuin_handoff.run(ctx, { key = "handoff/x", target = "same_pane" })
 check("a same_pane handoff opens in the saved folder",
   wrote == "cd -- '/w/it'\\''s here' && export REX_ATUIN_HANDOFF_KEY='handoff/x' && 'codex'\r", wrote)
 
+-- What a typed command lands in ----------------------------------------------
+proc = { name = "node", script = "/x/bin/claude" }
+reset()
+ok, err = pcall(defined.atuin_handoff.run, ctx, { key = "handoff/x", target = "same_pane" })
+check("same_pane types nothing into a running agent", not ok and wrote == nil and tostring(err):find("running claude", 1, true), err)
+for _, fg in ipairs({ { name = "zsh", argv0 = "-zsh" }, { name = "bash", argv0 = "/bin/bash" }, { name = "rex" }, { name = "atuin" } }) do
+  proc = fg
+  reset()
+  defined.atuin_handoff.run(ctx, { key = "handoff/x", target = "same_pane" })
+  check("same_pane types into " .. fg.name, wrote ~= nil)
+end
+proc = nil
+reset()
+picks = { "2", "split" }
+replay(ctx, { target = "same_pane" })
+check("a tab in a same_pane command is pasted, not typed as completion",
+  wrote:sub(1, 6) == "\27[200~" and wrote:find("echo\ttab", 1, true) and wrote:sub(-7) == "\27[201~\r", wrote)
+
+-- A handoff whose folder isn't here -------------------------------------------
+local home = os.getenv("HOME")
+for _, case in ipairs({
+  { "outside home", "/srv/none", "harness=codex\ncwd=/srv/none\n" },
+  { "same home path", home .. "/nope", "harness=codex\ncwd=" .. home .. "/nope\nhome_relative=1\nrelative_cwd=nope\n" },
+}) do
+  missing_dirs = { [case[2]] = true }
+  kv["rex-atuin:handoff/gone"] = case[3]
+  reset()
+  ok, err = pcall(defined.atuin_handoff.run, ctx, { key = "handoff/gone" })
+  check("a missing handoff folder is an error, not a pane in $HOME (" .. case[1] .. ")",
+    not ok and split == nil and tostring(err):find("unavailable on this machine: " .. case[2], 1, true), err)
+end
+missing_dirs = {}
+kv["rex-atuin:handoff/gone"] = nil
+
+-- history_limit = 0 keeps commands out of synced KV -----------------------------
+local function saved_text(opts, synced, fail_read)
+  kv = { ["rex-atuin:settings/overrides"] = synced }
+  plugin.setup(opts)
+  local real_load = atuin.settings_load
+  if fail_read then atuin.settings_load = function() return nil, "database is locked" end end
+  defined.atuin_handoff.run(ctx, { save = true, key = "handoff/s", note = "n" })
+  atuin.settings_load = real_load
+  return kv["rex-atuin:handoff/s"]
+end
+check("a handoff includes recent commands by default", saved_text({ kv_handoff = true }):find("rsync", 1, true))
+check("a synced 0 leaves commands out", not saved_text({ kv_handoff = true }, '{"history_limit":0}'):find("rsync", 1, true))
+check("a synced value can't raise init.lua's 0", not saved_text({ kv_handoff = true, history_limit = 0 }, '{"history_limit":12}'):find("rsync", 1, true))
+local unread = saved_text({ kv_handoff = true }, '{"history_limit":0}', true)
+check("unreadable settings leave commands out, and the rest is saved", not unread:find("rsync", 1, true) and unread:find("note=n", 1, true), unread)
+kv = {}
+
+-- Row limits ---------------------------------------------------------------------
+for given, sent in pairs({ [-5] = "1", [0] = "1", [5000] = "1900", [7] = "7" }) do
+  replay(ctx, { limit = given })
+  check("limit " .. given .. " asks Atuin for " .. sent, search_argv:find("--limit " .. sent .. " ", 1, true), search_argv)
+end
+
+-- Scripts ------------------------------------------------------------------------
+scripts_result = result("Available scripts:\n- two words [tags: ops, prod]\n  Description: first line\nsecond line\n- plain\n")
+local scripts = atuin.scripts_list(cfg)
+check("script names keep their spaces and a description's second line is no script",
+  #scripts == 2 and scripts[1].name == "two words" and scripts[1].description:find("second line", 1, true) and scripts[2].name == "plain", scripts[1] and scripts[1].name)
+scripts_result = nil
+
+-- A timed-out command --------------------------------------------------------------
+scripts_result = { ok = false, timed_out = true, code = -1, stdout = "[{\"title\":\"private chat\"", stderr = "" }
+local _, terr = atuin.scripts_list(cfg)
+check("a timeout is named, without the partial output", terr == "timed out after 15s", terr)
+scripts_result = nil
+
 -- Two machines sharing synced settings ----------------------------------------
 local cfg_a = plugin.setup({ kv_handoff = true })
 local settings_a = defined.atuin_settings.run
@@ -142,6 +220,27 @@ atuin.settings_save = real_save
 kv_error = nil
 check("unreadable settings keep the current ones and are not overwritten",
   cfg_a.target == "new_window" and cfg_a.split_ratio == 0.35 and saves == 0 and off.kv_error:find("atuin offline", 1, true), off.kv_error)
+
+-- A settings change made while the picker is open, and by a newer plugin version
+kv["rex-atuin:settings/overrides"] = '{"future_option":"x"}'
+local real_pick = rex.ui.pick
+rex.ui.pick = function()
+  kv["rex-atuin:settings/overrides"] = '{"future_option":"x","split_side":"before"}'
+  return "vertical"
+end
+settings_a(ctx, { key = "split_direction" })
+rex.ui.pick = real_pick
+local stored = kv["rex-atuin:settings/overrides"]
+check("saving one setting keeps the others",
+  stored:find('"split_side":"before"', 1, true) and stored:find('"future_option":"x"', 1, true) and stored:find('"split_direction":"vertical"', 1, true), stored)
+local real_set, real_reset = atuin.settings_save, atuin.settings_reset
+atuin.settings_save = function() return nil, "database is locked" end
+atuin.settings_reset = atuin.settings_save
+local unsaved = settings_a(ctx, { key = "target", value = "new_window" })
+local unreset = settings_a(ctx, { reset = true })
+atuin.settings_save, atuin.settings_reset = real_set, real_reset
+check("a failed save or reset says so in its message",
+  unsaved.message:find("not saved: database is locked", 1, true) and unreset.message:find("not saved: database is locked", 1, true), unsaved.message)
 kv = {}
 
 -- Options -----------------------------------------------------------------------
@@ -162,9 +261,11 @@ check("github-copilot models are skipped", entry and entry.harness == "codex")
 check("clip keeps whole characters", atuin.clip("ab\195\169", 3) == "ab" and atuin.clip("ab\195\169", 4) == "ab\195\169" and atuin.clip("abc", 2) == "ab")
 
 -- recorder.lua ------------------------------------------------------------------
-local handlers, timers, sweeps, sweep_fails = {}, {}, 0, false
+local handlers, timers, delays, sweeps, sweep_fails = {}, {}, {}, 0, false
+local real_time, clock = os.time, 1000
+os.time = function(t) return t and real_time(t) or clock end -- luacheck: ignore 122
 rex.on = function(event, fn) handlers[event] = fn end
-rex.after = function(_, fn) timers[#timers + 1] = fn end
+rex.after = function(delay, fn) timers[#timers + 1], delays[#delays + 1] = fn, delay end
 require("rex_atuin.links").sweep = function()
   sweeps = sweeps + 1
   if sweep_fails then error("boom") end
@@ -177,5 +278,17 @@ sweep_fails = true
 timers[1]()
 handlers["session_view_changed"]()
 check("the recorder keeps going after a failed sweep", sweeps == 1 and #timers == 2)
+sweep_fails = false
+clock = clock + 2
+timers[2]()
+for _ = 1, 100 do handlers["terminal.title_changed"]() end
+check("an animated title sweeps every 30s, not constantly", #timers == 3 and delays[3] == 30, delays[3])
+clock = clock + 5
+handlers["block_closed"]()
+check("a closing pane still sweeps within 2s", #timers == 4 and delays[4] == 2, delays[4])
+timers[4]()
+timers[3]()
+check("the overtaken title sweep does not run again", sweeps == 3, sweeps)
+os.time = real_time -- luacheck: ignore 122
 
 print(string.format("ACTIONS_UNIT_OK (%d checks)", passed))

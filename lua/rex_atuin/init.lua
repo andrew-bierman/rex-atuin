@@ -1,5 +1,4 @@
 local config = require("rex_atuin.config")
-local atuin = require("rex_atuin.atuin")
 local actions = require("rex_atuin.actions")
 
 local M = {}
@@ -9,12 +8,9 @@ local KV_ACTIONS = { atuin_switch_harness = true, atuin_switch_profile = true, a
 
 function M.setup(opts, _ctx)
   local cfg = config.merge(opts)
-  pcall(function()
-    local overrides = atuin.settings_load(cfg)
-    if overrides then
-      config.apply_overrides(cfg, overrides)
-    end
-  end)
+  -- Never run atuin here: Rex gives up on init.lua after a few seconds, so a slow
+  -- store would drop these actions and everything after them. Each action reads
+  -- the synced settings when it runs.
   actions.define(cfg)
   if type(rex) == "table" and type(rex.bind) == "function" then
     for action_name, binding in pairs(cfg.keys or {}) do

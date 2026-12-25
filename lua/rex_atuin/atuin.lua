@@ -50,6 +50,8 @@ local function resolve_bin(bin)
   return bin
 end
 
+local EXEC_TIMEOUT = 15
+
 local function exec_capture(argv)
   -- Inside Rex, prefer rex.exec (no shell, structured stdout/stderr/code, bounded timeout).
   -- Note: rex.exec is a callable table in Rex, so check ~= nil rather than type == "function".
@@ -60,17 +62,21 @@ local function exec_capture(argv)
       run_argv = { resolved_bins[argv[1]] }
       for i = 2, #argv do run_argv[i] = argv[i] end
     end
-    local r, xerr = rex.exec(run_argv, { timeout = 15 })
+    local r, xerr = rex.exec(run_argv, { timeout = EXEC_TIMEOUT })
     if not r and tostring(xerr or ""):find("executable file not found", 1, true) then
       local alt = resolve_bin(argv[1])
       if alt ~= argv[1] then
         run_argv = { alt }
         for i = 2, #argv do run_argv[i] = argv[i] end
-        r, xerr = rex.exec(run_argv, { timeout = 15 })
+        r, xerr = rex.exec(run_argv, { timeout = EXEC_TIMEOUT })
       end
     end
     if not r then
       return nil, tostring(xerr or "rex.exec failed")
+    end
+    if r.timed_out then
+      -- Its partial stdout can be megabytes of chat JSON, not a reason.
+      return nil, "timed out after " .. EXEC_TIMEOUT .. "s"
     end
     if not r.ok then
       local why = (r.stderr and r.stderr ~= "" and r.stderr) or (r.stdout and r.stdout ~= "" and r.stdout) or ("exit " .. tostring(r.code))
@@ -250,6 +256,7 @@ function M.scripts_list(cfg)
     return {}, err
   end
   local scripts = {}
+  local bullets = false
   for _, line in ipairs(split_lines(out)) do
     local trimmed = line:gsub("^%s+", ""):gsub("%s+$", "")
     if trimmed ~= ""
@@ -258,10 +265,13 @@ function M.scripts_list(cfg)
       and not trimmed:match("^NAME[%s]")
       and not trimmed:match("^%-+$")
     then
-      local bullet_name, bullet_rest = trimmed:match("^%-%s+([^%s]+)%s*(.*)$")
+      -- "- NAME [tags: a, b]"; a name can hold spaces.
+      local bullet = line:match("^%-%s+(.-)%s*$")
+      local tags = bullet and bullet:match("%s%[(tags:%s*[^%]]+)%]$")
+      local bullet_name = bullet and (tags and bullet:gsub("%s+%[tags:%s*[^%]]+%]$", "") or bullet)
       local desc_line = trimmed:match("^Description:%s*(.+)$")
       if bullet_name then
-        local tags = bullet_rest and bullet_rest:match("%[(tags:%s*[^%]]+)%]") or nil
+        bullets = true
         scripts[#scripts + 1] = {
           name = bullet_name,
           description = tags or "Atuin synced script",
@@ -270,6 +280,9 @@ function M.scripts_list(cfg)
       elseif desc_line and #scripts > 0 then
         local prev = scripts[#scripts]
         prev.description = prev.tags and (desc_line .. " (" .. prev.tags .. ")") or desc_line
+      elseif bullets then
+        -- The next line of a description that spans lines, not another script.
+        scripts[#scripts].description = scripts[#scripts].description .. " " .. trimmed
       else
         local name, desc = trimmed:match("^([^%s]+)%s+(.+)$")
         scripts[#scripts + 1] = {

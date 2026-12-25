@@ -177,6 +177,9 @@ function M.apply_overrides(cfg, overrides)
     for _, k in ipairs(M.SETTING_KEYS) do
       if overrides[k] ~= nil then
         local val = M.validate_setting(k, overrides[k])
+        -- init.lua's history_limit = 0 keeps commands out of synced handoffs;
+        -- a value synced from another machine must not turn that back on.
+        if k == "history_limit" and cfg._base[k] == 0 then val = nil end
         if val ~= nil then
           cfg[k] = val
           applied[k] = val

@@ -72,6 +72,48 @@ local function compact_env(env_map)
   return has_any and clean or nil
 end
 
+-- Rex lists at most 2000 items in one prompt; leave room for the menu rows.
+-- Atuin reads a negative limit as no limit at all.
+local MAX_ROWS = 1900
+local function row_limit(n, default)
+  n = tonumber(n)
+  if not n or n ~= n then n = default end
+  return math.floor(math.max(1, math.min(MAX_ROWS, n)))
+end
+
+-- A folder as typed (~, relative, trailing slash) in the form Atuin records.
+local function clean_dir(path, cwd)
+  if path == "~" or path:sub(1, 2) == "~/" then
+    path = (os.getenv("HOME") or "") .. path:sub(2)
+  elseif path:sub(1, 1) ~= "/" then
+    path = (cwd or "") .. "/" .. path
+  end
+  local parts = {}
+  for part in path:gmatch("[^/]+") do
+    if part == ".." then
+      parts[#parts] = nil
+    elseif part ~= "." then
+      parts[#parts + 1] = part
+    end
+  end
+  return "/" .. table.concat(parts, "/")
+end
+
+-- What may be typed into: shells, and what sits between a pane and its shell
+-- (`rex do` typed at the prompt, `atuin pty-proxy`).
+local TYPE_INTO = {}
+for name in ("sh bash zsh fish dash ash ksh mksh csh tcsh nu elvish xonsh pwsh rex atuin"):gmatch("%S+") do
+  TYPE_INTO[name] = true
+end
+
+-- The program that would receive a typed command instead of a shell, or nil.
+-- Nil too when Rex can't say what is running.
+local function busy_with(ctx)
+  local ok, p = pcall(rex.call, TERMINAL .. ".process", { session_id = ctx.session_id, block_id = ctx.block_id })
+  local name = ok and type(p) == "table" and links.program_name(p.foreground) or nil
+  return name and not TYPE_INTO[name] and name or nil
+end
+
 local function format_same_pane_cmd(argv, env_map, cd)
   local parts = {}
   if cd then parts[1] = "cd -- " .. atuin.shell_quote(cd) end
@@ -135,6 +177,14 @@ local function build_block_options(argv, cwd, opts)
   return block_opts
 end
 
+-- A typed newline runs the line and a tab completes. Bracketed paste makes the
+-- shell take both as text; an ESC inside the command could end the paste early,
+-- so drop it.
+local function paste_data(command)
+  if not command:find("[\r\n\t]") then return command end
+  return "\27[200~" .. command:gsub("\27", "") .. "\27[201~"
+end
+
 local function split_or_open(cfg, ctx, target, argv, cwd, opts)
   local mode = target or cfg.target or "split"
   if mode ~= "split" and mode ~= "same_pane" and mode ~= "new_window" then
@@ -144,9 +194,15 @@ local function split_or_open(cfg, ctx, target, argv, cwd, opts)
     if not ctx or not ctx.session_id or not ctx.block_id then
       error("same_pane requires an active session and block", 0)
     end
+    local busy = busy_with(ctx)
+    if busy then
+      error("this pane is running " .. busy .. ", not a shell; use target=split or new_window", 0)
+    end
     local cd = cwd and cwd ~= "" and cwd ~= pane_cwd(ctx) and cwd or nil
     local cmdline = format_same_pane_cmd(argv, opts and opts.env, cd)
     if cmdline ~= "" then
+      -- A typed tab is a completion key; pasted, it is text.
+      if cmdline:find("\t", 1, true) then cmdline = paste_data(cmdline) end
       local _, err = rex.call(TERMINAL .. ".write", {
         session_id = ctx.session_id,
         block_id = ctx.block_id,
@@ -287,10 +343,19 @@ local function current_rex_labels(ctx)
   return session_label, window_label
 end
 
-local function save_handoff(cfg, ctx, cwd, key, harness, note)
+-- settings_err: the synced settings could not be read, so a history_limit of 0 set
+-- on another machine may be missing. History then stays out of synced KV.
+local function save_handoff(cfg, ctx, cwd, key, harness, note, settings_err)
   local hkey = (key and key ~= "" and key) or default_handoff_key(cwd)
   local git = atuin.git_context(cwd)
-  local hist = atuin.recent_history(cfg, cwd, { limit = cfg.history_limit })
+  local hist = {}
+  if settings_err then
+    if rex.log ~= nil then
+      rex.log("warn", "rex-atuin: handoff saved without recent commands, synced settings could not be read: " .. tostring(settings_err))
+    end
+  elseif cfg.history_limit ~= 0 then
+    hist = atuin.recent_history(cfg, cwd, { limit = cfg.history_limit })
+  end
   local session_label, window_label = current_rex_labels(ctx)
   local payload = atuin.build_handoff_payload(cfg, {
     harness = harness,
@@ -364,13 +429,6 @@ local function one_line(command)
   return (tostring(command):gsub("%s*\n%s*", " ⏎ "))
 end
 
--- A typed newline runs the line. Bracketed paste makes the shell take several
--- lines as text; an ESC inside the command could end the paste early, so drop it.
-local function paste_data(command)
-  if not command:find("[\r\n]") then return command end
-  return "\27[200~" .. command:gsub("\27", "") .. "\27[201~"
-end
-
 local function sync_resume_argv(atuin_bin, dest_harness, thread_id)
   -- A handoff key can arrive before the thread. Check in the new pane,
   -- never on the Rex event loop. Only the read may trigger a sync.
@@ -392,7 +450,7 @@ function M.define(cfg)
     keywords = "atuin harness agent claude codex opencode gemini agy handoff switch launch",
     args = { harness = "string?", target = "string?", note = "string?", pick = "boolean?", auto = "boolean?", thread = "string?" },
     run = function(ctx, args)
-      sync_settings(cfg)
+      local settings_err = sync_settings(cfg)
       local key, spec, model, via_profile
       local profile_opt
       if not args.harness then
@@ -410,7 +468,7 @@ function M.define(cfg)
       end
       if not key then return end
       local cwd = pane_cwd(ctx)
-      local handoff_key, kv_err = save_handoff(cfg, ctx, cwd, nil, key, args.note)
+      local handoff_key, kv_err = save_handoff(cfg, ctx, cwd, nil, key, args.note, settings_err)
       if kv_err and type(rex) == "table" and rex.log ~= nil then
         rex.log("warn", "rex-atuin: kv_set skipped (" .. tostring(kv_err) .. ")")
       end
@@ -498,10 +556,10 @@ function M.define(cfg)
     keywords = "atuin kv handoff sync resume cross machine",
     args = { key = "string?", save = "boolean?", target = "string?", note = "string?", delete = "boolean?" },
     run = function(ctx, args)
-      sync_settings(cfg)
+      local settings_err = sync_settings(cfg)
       local cwd = pane_cwd(ctx)
       if args.save then
-        local hkey, err = save_handoff(cfg, ctx, cwd, args.key, nil, args.note)
+        local hkey, err = save_handoff(cfg, ctx, cwd, args.key, nil, args.note, settings_err)
         if err then error(err, 0) end
         return { saved = hkey, cwd = cwd }
       end
@@ -537,7 +595,7 @@ function M.define(cfg)
           error("pick handoff failed: " .. tostring(why), 0)
         end
         if picked == "__save_now__" then
-          local hkey, err = save_handoff(cfg, ctx, cwd, nil, nil, args.note)
+          local hkey, err = save_handoff(cfg, ctx, cwd, nil, nil, args.note, settings_err)
           if err then error(err, 0) end
           return { saved = hkey, cwd = cwd }
         end
@@ -547,7 +605,10 @@ function M.define(cfg)
       if args.delete then
         local _, derr = atuin.kv_delete(cfg, chosen)
         if derr then error(derr, 0) end
-        return { deleted = chosen }
+        return {
+          deleted = chosen,
+          message = "deleted " .. chosen .. "; Atuin's synced record log still holds the old value, so replace any secret it contained",
+        }
       end
 
       local payload, gerr = atuin.kv_get(cfg, chosen)
@@ -556,23 +617,21 @@ function M.define(cfg)
       -- Only parse the header. Notes and history can contain field names.
       local header = payload:match("^(.-)\nnote=") or payload
       header = header:match("^(.-)\n## ") or header
-      local target_cwd = header:match("\ncwd=([^\n]+)") or cwd
+      local saved_cwd = header:match("\ncwd=([^\n]+)")
+      local target_cwd = saved_cwd or cwd
       local relative = header:match("\nhome_relative=1\nrelative_cwd=([^\n]*)")
       local home = os.getenv("HOME")
       if relative and home and home ~= "" then
-        local local_dir = relative == "" and home or home .. "/" .. relative
-        if local_dir ~= target_cwd then
-          local exists = rex.exec({ "/bin/test", "-d", local_dir }, { timeout = 2 })
-          if not exists or not exists.ok then
-            error("handoff directory unavailable on this machine: " .. local_dir, 0)
-          end
-          target_cwd = local_dir
-        end
+        target_cwd = relative == "" and home or home .. "/" .. relative
+      end
+      -- Rex opens a pane with a missing folder in $HOME, and says nothing.
+      if (saved_cwd or relative) and not chats.dir_exists(target_cwd) then
+        error("handoff directory unavailable on this machine: " .. target_cwd, 0)
       end
       local harness = header:match("^harness=([^\n]+)") or header:match("\nharness=([^\n]+)")
       local spec = harness and cfg.harnesses[harness] or nil
       local argv = spec and spec.cmd or nil
-      local out = split_or_open(cfg, ctx, args.target, argv, target_cwd ~= "" and target_cwd or cwd, {
+      local out = split_or_open(cfg, ctx, args.target, argv, target_cwd, {
         env = { REX_ATUIN_HANDOFF_KEY = chosen },
       })
       out.resumed = chosen
@@ -591,7 +650,7 @@ function M.define(cfg)
     run = function(ctx, args)
       sync_settings(cfg)
       local cwd = pane_cwd(ctx)
-      local limit = args.limit or 30
+      local limit = row_limit(args.limit, 30)
       local function search(query, global)
         local rows, err = atuin.recent_history(cfg, cwd, {
           failed_only = args.failed,
@@ -738,7 +797,7 @@ local function current_chat(plugin_cfg, ctx, cwd, recs, rows)
     for _, r in ipairs(rows) do
       if r.session_id == exact.chat_id then row = r; break end
     end
-    row = row or chats.lookup(plugin_cfg, exact.chat_id)
+    row = row or chats.lookup(plugin_cfg, exact.chat_id, exact.harness)
     if row then
       row.link, row.open = exact, true
       return row, {}
@@ -856,13 +915,12 @@ end
 
       local filters = { agent = args.agent, host = args.host, here = args.here, open = args.open, closed = args.closed }
       if args.workspace and args.workspace ~= "" then
-        filters.here, cwd = true, args.workspace
+        filters.here, cwd = true, clean_dir(args.workspace, cwd)
       end
 
       local function attach(row)
         row.link = row.link or by_chat[row.session_id]
-        if row.link then row.open = row.link.open == true
-        elseif row.open == nil then row.open = chats.recently_updated(row.updated_at) end
+        if row.link or row.open == nil then row.open = chats.maybe_open(row.link, row.updated_at) end
         return row
       end
 
@@ -893,9 +951,9 @@ end
       end
       if direct then
         if direct:sub(1, 1) == "-" then error("invalid thread id", 0) end
-        local r, matches = chats.lookup(cfg, direct)
+        local link = by_chat[direct]
+        local r, matches, lerr = chats.lookup(cfg, direct, link and link.harness)
         if not r then
-          local link = by_chat[direct]
           r = link and { session_id = link.chat_id, atuin_id = link.chat_id, harness = link.harness } or nil
         end
         if not r and (args.harness or args.fork) then
@@ -906,6 +964,9 @@ end
           if matches and matches > 1 then
             return { message = matches .. " chats have an ID starting with " .. direct .. "; use more of the ID" }
           end
+          if lerr then
+            return { message = "could not look up chat " .. direct .. " (atuin: " .. tostring(lerr):match("^[^\n]*") .. ")" }
+          end
           return { message = "no chat with ID " .. direct }
         end
         chosen_row = attach(r)
@@ -914,7 +975,7 @@ end
       local dest_harness = args.harness
       local do_fork = args.fork == true
       if not chosen_row then
-        local max_rows = args.limit or cfg.picker_rows or 400
+        local max_rows = row_limit(args.limit or cfg.picker_rows, 400)
         local rows, _, ferr, capped = chats.find(cfg, query, {
           cwd = cwd,
           limit = max_rows,
@@ -1060,14 +1121,14 @@ end
           return { thread_id = chosen_row.session_id, focused_block = link.block_id, session_id = link.rex_session_id, message = msg }
         end
         doubt = "this chat was last open in Rex pane " .. tostring(link.block_id) .. ", which could not be focused (" .. tostring(ferr) .. ")"
-      elseif plain and chosen_row.open and not link then
-        -- Changed in the last few minutes and no Rex pane is linked to it: it may still
+      elseif plain and chosen_row.open then
+        -- Changed in the last few minutes and no open Rex pane is linked to it: it may still
         -- be running somewhere Rex can't see.
-        doubt = "this chat changed " .. chats.age(chosen_row.updated_at) .. " ago and no Rex pane is linked to it"
+        doubt = "this chat changed " .. chats.age(chosen_row.updated_at) .. " ago and no open Rex pane is linked to it"
       end
 
       -- It ran on another machine: resume it there.
-      local here_host = chats.local_host(cfg)
+      local here_host = chats.local_host(cfg, true)
       if not dest_harness and not do_fork and here_host and chosen_row.host and chosen_row.host ~= here_host then
         local label = chats.host_label(cfg, chosen_row)
         local out = { thread_id = chosen_row.session_id, host = label }
@@ -1144,7 +1205,7 @@ end
     keywords = "atuin settings config preferences split target ratio history subagents reset",
     args = { key = "string?", value = "string?", reset = "boolean?" },
     run = function(_, args)
-      local load_err = sync_settings(cfg)
+      sync_settings(cfg)
 
       local function do_reset()
         config.apply_overrides(cfg, {})
@@ -1156,7 +1217,7 @@ end
           reset = true,
           settings = config.current_settings(cfg),
           kv_error = rerr,
-          message = "rex-atuin settings reset to defaults",
+          message = "rex-atuin settings reset to defaults" .. (rerr and " for now only; not saved: " .. tostring(rerr) or ""),
         }
       end
 
@@ -1248,21 +1309,27 @@ end
         error(verr, 0)
       end
 
-      local next_overrides = {}
-      for k, v in pairs(cfg._overrides or {}) do
-        next_overrides[k] = v
-      end
-      next_overrides[chosen_key] = val
-      config.apply_overrides(cfg, next_overrides)
-
+      -- Read again: another machine may have saved while the picker was open. Change
+      -- only this key, and keep keys a newer version of the plugin wrote.
       local serr
-      if load_err then
-        -- Saving now would replace synced settings this machine never read.
-        serr = "not saved, synced settings could not be read: " .. tostring(load_err)
-      else
+      local saved, load_err = atuin.settings_load(cfg)
+      if saved then
+        saved[chosen_key] = val
+        config.apply_overrides(cfg, saved)
         local _
-        _, serr = atuin.settings_save(cfg, cfg._overrides)
+        _, serr = atuin.settings_save(cfg, saved)
+      else
+        -- Saving now would replace synced settings this machine never read.
+        serr = "synced settings could not be read: " .. tostring(load_err)
+        local overrides = copy(cfg._overrides)
+        overrides[chosen_key] = val
+        config.apply_overrides(cfg, overrides)
       end
+      local message = chosen_key .. " = " .. tostring(val)
+      if cfg[chosen_key] ~= val then
+        message = message .. " on other machines; init.lua keeps " .. tostring(cfg[chosen_key]) .. " here"
+      end
+      if serr then message = message .. " for now only; not saved: " .. tostring(serr) end
       if serr and type(rex) == "table" and rex.log ~= nil then
         rex.log("warn", "rex-atuin: settings save skipped (" .. tostring(serr) .. ")")
       end
@@ -1273,7 +1340,7 @@ end
         overrides = cfg._overrides,
         settings = config.current_settings(cfg),
         kv_error = serr,
-        message = chosen_key .. " = " .. tostring(val),
+        message = message,
       }
     end,
   }

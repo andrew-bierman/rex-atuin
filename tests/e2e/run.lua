@@ -195,7 +195,9 @@ local s2 = defined.atuin_settings.run(ctx, {})
 check("atuin_settings input updates history_limit", s2.value == 14 and live_cfg.history_limit == 14)
 
 local reloaded_cfg = plugin.setup({ kv_handoff = true, split_ratio = 0.65, history_limit = 6 })
-check("fresh setup() loads synced overrides from real atuin kv",
+pick_queue = { { nil, "cancelled" } }
+defined.atuin_settings.run(ctx, {})
+check("the first action after setup() loads synced overrides from real atuin kv",
   reloaded_cfg.split_direction == "vertical" and reloaded_cfg.history_limit == 14 and reloaded_cfg.split_ratio == 0.65)
 
 pick_queue = { "reset" }

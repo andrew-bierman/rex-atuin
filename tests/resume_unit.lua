@@ -161,6 +161,8 @@ local records = {
 local ps_out = "/usr/bin/git status REX_BLOCK=blk-B CODEX_THREAD_ID=" .. B.session_id .. " CLAUDE_CODE_SESSION_ID=outer\n"
 
 local ps_fail = false
+local unread_block, pane_program = nil, "claude"
+local search_fail, shared_id = nil, nil
 
 local calls = { pick = 0, focus = {}, split = {}, labels = {}, exec = {}, write = {} }
 local focus_err
@@ -177,6 +179,7 @@ local function exec(argv)
   local function ok(out) return { ok = true, code = 0, stdout = out or "", stderr = "" } end
   if a1 == "/bin/sh" and a2 == "-c" and a3 == 'command -v "$1"' then return { ok = false, code = 1, stdout = "", stderr = "" } end
   if a1 == "/bin/sh" and a3:find("threads show", 1, true) then
+    if shared_id == argv[6] then return ok("Error: " .. shared_id .. " names a thread in more than one agent; use its id\n") end
     for _, t in ipairs(threads) do
       if t.atuin_id == argv[6] or t.session_id == argv[6] then
         return ok(encode(t) .. "\n" .. encode({ role = "system" }) .. "\n" .. encode({ role = "user", cwd = t.start or t.cwd }) .. "\n")
@@ -207,15 +210,19 @@ local function exec(argv)
     return ok(encode(out))
   end
   if a2 == "threads" and a3 == "search" then
+    if search_fail then return { ok = false, code = 1, stdout = "", stderr = search_fail } end
     local words, after = {}, false
-    for _, x in ipairs(argv) do
+    local harness, limit
+    for i, x in ipairs(argv) do
+      if not after and x == "--harness" then harness = argv[i + 1] end
+      if not after and x == "--limit" then limit = tonumber(argv[i + 1]) end
       if after then words[#words + 1] = x:lower() elseif x == "--" then after = true end
     end
     local out = {}
     for _, t in ipairs(threads) do
       local h, all = hay(t), true
       for _, w in ipairs(words) do if not h:find(w, 1, true) then all = false end end
-      if all then out[#out + 1] = { session = t } end
+      if all and (not harness or t.harness == harness) and #out < limit then out[#out + 1] = { session = t } end
     end
     return ok(encode(out))
   end
@@ -231,9 +238,13 @@ _G.rex = {
   call = function(method, a)
     if method == "session.list" then return { sessions = { { session_id = "ses-1" } } } end
     if method == "session.view" then return session_view[a.session_id] end
-    if method == "com.superlogical.terminal.program_resume_records" then return { records = records[a.block_id] or {} } end
+    if method == "com.superlogical.terminal.program_resume_records" then
+      if unread_block == a.block_id then return nil, "timeout" end
+      return { records = records[a.block_id] or {} }
+    end
     if method == "com.superlogical.terminal.process" then
-      if a.block_id == "blk-P" then return { foreground = { cwd = "/w/proj", name = "claude" } } end
+      if unread_block == a.block_id then return nil, "timeout" end
+      if a.block_id == "blk-P" then return { foreground = { cwd = "/w/proj", name = pane_program } } end
       return { foreground = { cwd = "/w/pane" } }
     end
     if method == "session.focus_block" then
@@ -489,7 +500,11 @@ local sp = resume(ctx, { id = OLD.session_id, target = "same_pane" })
 check("same_pane resumes in the chat's start folder", sp.mode == "same_pane" and #calls.split == 0
   and calls.write[1]:find("cd -- '/w/start' && '/bin/sh'", 1, true) == 1 and calls.write[1]:sub(-1) == "\r", calls.write[1])
 reset()
+local pok, perr = pcall(resume, { session_id = "ses-1", block_id = "blk-P" }, { id = PROJ2.session_id, target = "same_pane" })
+check("same_pane refuses a pane that runs an agent", not pok and #calls.write == 0 and tostring(perr):find("running claude", 1, true), perr)
+pane_program = "bash"
 resume({ session_id = "ses-1", block_id = "blk-P" }, { id = PROJ2.session_id, target = "same_pane" })
+pane_program = "claude"
 check("same_pane adds no cd when the pane is already there", calls.write[1]:find("'/bin/sh'", 1, true) == 1, calls.write[1])
 
 -- Filters --------------------------------------------------------------------------
@@ -669,5 +684,75 @@ chat_ok = false
 crow, csrc = chats_mod.find(ccfg, "lighthouse", { links = {} })
 check("a failing chat helper falls back to Atuin", csrc == "atuin" and #crow == 1)
 rex.exec = real_exec
+
+-- A closed link must not hide that the chat runs somewhere else ------------------------------------
+local function chat_link(closed_at)
+  assert(links.save({ { block_id = "blk-old", chat_id = FRESH.session_id, harness = "claude-code", open = false, closed_at = closed_at, names = {} } }))
+end
+FRESH.updated_at = iso(0)
+chat_link(iso(60 * 24 * 30))
+reset()
+local again = resume(ctx, { id = FRESH.session_id })
+check("a chat active since its pane closed is not resumed into a second copy", #calls.split == 0 and again.message:find("as_is=true", 1, true) ~= nil, again.message)
+chat_link(iso(0))
+reset()
+resume(ctx, { id = FRESH.session_id })
+check("a chat whose pane just closed resumes without a question", #calls.split == 1)
+FRESH.updated_at = iso(40 * 30)
+
+-- Rex can't read a pane --------------------------------------------------------------------------
+os.remove(LINKS)
+reset()
+resume(ctx, { current = true })
+unread_block = "blk-live"
+reset()
+resume(ctx, { id = LIVE.session_id })
+unread_block = nil
+check("a pane that can't be read keeps its chat open", open_link("blk-live") and calls.focus[1] == "blk-live" and #calls.split == 0)
+
+-- Links written by another tool --------------------------------------------------------------------
+local odd = assert(io.open(store, "w"))
+odd:write('{"block_id":"b1","chat_id":"c1","names":"text"}\n{"block_id":1,"chat_id":"c2"}\n{"block_id":"b3","chat_id":"c3","names":["ok",{"x":1}]}\n')
+odd:close()
+local oddly = links.load(store)
+check("malformed links are dropped or cleaned, not a crash in search", #oddly == 2 and #links.match(oddly, { "ok" }) == 1)
+
+-- A search with an agent filter sees past Atuin's best matches of other agents -----------------------
+option("search_limit", 3)
+reset()
+resume(ctx, { query = "fleet agent:pi" })
+option("search_limit", nil)
+check("an agent filter is applied by Atuin, before its limit", has_item(last_items, PI) ~= nil)
+
+-- One session ID used by two agents -------------------------------------------------------------------
+local twin = set(30, { harness = "codex", session_id = "5ade0000-shared-1" })
+local twin_old = set(31, { harness = "claude-code", session_id = "5ade0000-shared-1" })
+shared_id = twin.session_id
+check("a session ID two agents share finds the newest chat", chats_mod.lookup(cfg, shared_id).atuin_id == twin.atuin_id)
+check("or the one from the linked agent", chats_mod.lookup(cfg, shared_id, "claude-code").atuin_id == twin_old.atuin_id)
+shared_id = nil
+
+-- Atuin errors are not "no chat" ----------------------------------------------------------------------
+search_fail = "database disk image is malformed"
+local broken = resume(ctx, { id = "ffff9999" })
+search_fail = nil
+check("a failed ID lookup shows Atuin's error", broken.message:find("malformed", 1, true) ~= nil, broken.message)
+local hcfg, down = { atuin_bin = "atuin-x" }, true
+rex.exec = function(argv, o)
+  if argv[1] == "atuin-x" and down then return { ok = false, timed_out = true, code = -1, stdout = "", stderr = "" } end
+  return real_exec(argv, o)
+end
+local during = chats_mod.local_host(hcfg)
+down = false
+local later = chats_mod.local_host(hcfg, true)
+rex.exec = real_exec
+check("a failed host lookup is retried, not remembered as no threads", during == nil and later == HERE, later)
+
+-- workspace= as people type it ---------------------------------------------------------------------------
+for _, typed in ipairs({ "/w/proj/", "../proj", "." }) do
+  reset()
+  resume(typed == "." and pctx or ctx, { workspace = typed })
+  check("workspace=" .. typed .. " finds the folder's chats", has_item(last_items, PROJ2) ~= nil)
+end
 
 print(string.format("RESUME_UNIT_OK (%d checks)", passed))
