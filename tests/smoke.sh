@@ -41,7 +41,13 @@ for round in 1 2 3 4 5; do
     sh "$LOCK_TMP/lock.sh" "$LOCK_TMP/race$round/settings.lock" 40 2>/dev/null & racers+=("$!")
   done
 done
-sleep 3
+# One winner per lock exits at once; give a loaded machine time to get there, not a fixed 3 seconds.
+for _ in $(seq 1 200); do
+  exited=0
+  for racer in "${racers[@]}"; do case "$(ps -o stat= -p "$racer" 2>/dev/null)" in ''|Z*) exited=$(( exited + 1 )) ;; esac; done
+  [ "$exited" -ge 5 ] && break
+  sleep 0.1
+done
 won=0
 for racer in "${racers[@]}"; do
   # Still waiting is what a loser does; it is stopped here, not waited out.
@@ -415,6 +421,7 @@ EOF
   mkdir -p "$FAKE_BIN/no-codex"
   CODEX_HOME="$FAKE_BIN/no-codex" "$LUA_BIN" "$ROOT/tests/resume_unit.lua" "$ROOT" "$FAKE_BIN/resume-unit" | tail -n 1
   CODEX_HOME="$FAKE_BIN/no-codex" "$LUA_BIN" "$ROOT/tests/actions_unit.lua" "$ROOT" "$FAKE_BIN/actions-unit" | tail -n 1
+  CODEX_HOME="$FAKE_BIN/no-codex" "$LUA_BIN" "$ROOT/tests/options_unit.lua" "$ROOT" | tail -n 1
   bash "$ROOT/tests/resume_script.sh" "$ROOT" "$FAKE_BIN/resume-script"
 
   HOME="$FAKE_BIN/home" REX_ATUIN_BIN="$FAKE_BIN/atuin" "$LUA_BIN" -e '

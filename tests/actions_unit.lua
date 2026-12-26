@@ -205,6 +205,17 @@ check("a synced 0 leaves commands out", not saved_text({ kv_handoff = true }, '{
 check("a synced value can't raise init.lua's 0", not saved_text({ kv_handoff = true, history_limit = 0 }, '{"history_limit":12}'):find("rsync", 1, true))
 local unread = saved_text({ kv_handoff = true }, '{"history_limit":0}', true)
 check("unreadable settings leave commands out, and the rest is saved", not unread:find("rsync", 1, true) and unread:find("note=n", 1, true), unread)
+-- A history search that fails still saves the handoff, but says why its commands are missing.
+logs = {}
+history_result = failure("database is locked")
+local no_history = saved_text({ kv_handoff = true })
+history_result = nil
+check("a failed history search still saves the handoff", no_history and no_history:find("note=n", 1, true) and not no_history:find("## Recent Commands", 1, true), no_history)
+local said = false
+for _, line in ipairs(logs) do
+  if line:find("without recent commands", 1, true) and line:find("database is locked", 1, true) then said = true end
+end
+check("a failed history search is logged, not dropped silently", said, logs[1])
 kv = {}
 
 -- Row limits ---------------------------------------------------------------------
