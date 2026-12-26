@@ -1,0 +1,6 @@
+{
+  "kind": "package",
+  "start": "0.3.1",
+  "files": [{ "file": "lua/rex_atuin/init.lua", "match": "^M\\.version = \"([^\"]+)\"$" }],
+  "dispatch": [{ "workflow": "release.yml" }]
+}
