@@ -129,6 +129,33 @@ defined.atuin_handoff.run(ctx, { key = "handoff/x", target = "same_pane" })
 check("a same_pane handoff opens in the saved folder",
   wrote == "cd -- '/w/it'\\''s here' && export REX_ATUIN_HANDOFF_KEY='handoff/x' && 'codex'\r", wrote)
 
+-- Quoting --------------------------------------------------------------------
+-- What a shell makes of quoted text. fish also reads \\ and \' inside single quotes.
+local function unquote(s, fish)
+  local out, i, inside = {}, 1, false
+  while i <= #s do
+    local c, nxt = s:sub(i, i), s:sub(i + 1, i + 1)
+    if c == "'" then
+      inside = not inside
+    elseif c == "\\" and (not inside or (fish and (nxt == "\\" or nxt == "'"))) then
+      out[#out + 1] = nxt
+      i = i + 1
+    else
+      out[#out + 1] = c
+    end
+    i = i + 1
+  end
+  return not inside and table.concat(out) or nil
+end
+for name, text in pairs({
+  ["the resume script"] = require("rex_atuin.chats").RESUME_SCRIPT,
+  ["backslashes and quotes"] = [[a\b\\c\'d'\]],
+}) do
+  local quoted = atuin.shell_quote(text)
+  check("a POSIX shell reads " .. name .. " back whole", unquote(quoted, false) == text, quoted)
+  check("fish reads " .. name .. " back whole", unquote(quoted, true) == text, quoted)
+end
+
 -- What a typed command lands in ----------------------------------------------
 proc = { name = "node", script = "/x/bin/claude" }
 reset()

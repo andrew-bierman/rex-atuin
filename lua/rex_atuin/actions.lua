@@ -36,7 +36,8 @@ mkdir -p "${lock%/*}" 2>/dev/null
 [ -d "${lock%/*}" ] && [ -w "${lock%/*}" ] || exit 4
 tries=0 blank=0
 while ! mkdir "$lock" 2>/dev/null; do
-  at=$(cat "$lock/at" 2>/dev/null)
+  seen=$(cat "$lock/at" 2>/dev/null)
+  at=$seen
   now=$(date +%s)
   # No time yet: its holder is about to write one, unless it stays that way for 2 seconds.
   case "$at" in
@@ -46,9 +47,19 @@ while ! mkdir "$lock" 2>/dev/null; do
     *) blank=0 ;;
   esac
   if [ $(( now - at )) -ge "$stale" ] && [ "$tries" -ge 3 ]; then
-    rm -rf "$lock"
-    blank=0
-    continue
+    # Several waiters can find it stale at once. Removing the folder would let each
+    # remove the lock the one before just took, so it stays: one waiter at a time
+    # checks that the time is still the stale one, and writes its own.
+    if mkdir "$lock/takeover" 2>/dev/null; then
+      got=1
+      [ "$(cat "$lock/at" 2>/dev/null)" = "$seen" ] && date +%s > "$lock/at" && got=0
+      rmdir "$lock/takeover" 2>/dev/null
+      [ "$got" = 0 ] && exit 0
+      blank=0
+    else
+      # Left by a waiter that was cut off right here.
+      find "$lock/takeover" -prune -mmin +1 -exec rmdir {} \; 2>/dev/null
+    fi
   fi
   tries=$(( tries + 1 ))
   [ "$tries" -ge 100 ] && exit 3
@@ -1282,8 +1293,7 @@ end
       end
 
       -- It ran on another machine: resume it there.
-      local here_host = chats.local_host(cfg, true)
-      if not dest_harness and not do_fork and here_host and chosen_row.host and chosen_row.host ~= here_host then
+      if not dest_harness and not do_fork and chats.ran_elsewhere(cfg, chosen_row) then
         local label = chats.host_label(cfg, chosen_row)
         local out = { thread_id = chosen_row.session_id, host = label }
         local sid = tostring(chosen_row.session_id or "")

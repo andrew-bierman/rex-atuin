@@ -1,8 +1,10 @@
 -- Atuin 18.x CLI bridge (history search, synced KV handoffs, scripts/runbooks, AI threads).
 local M = {}
 
+-- fish reads \\ and \' inside single quotes as escapes, POSIX shells don't. Outside
+-- quotes all of them read \\ as one backslash, so a backslash goes there, like a quote.
 function M.shell_quote(s)
-  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+  return "'" .. tostring(s):gsub("[\\']", "'\\%0'") .. "'"
 end
 
 function M.join_argv(argv)
@@ -467,6 +469,8 @@ local function format_thread_entry(item, codex_titles)
     subtitle = #meta > 0 and table.concat(meta, " · ") or id,
     harness = t.harness,
     cwd = t.cwd,
+    host = t.host,
+    updated_at = t.updated_at or t.started_at,
   }
 end
 

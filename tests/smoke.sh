@@ -30,6 +30,25 @@ wait "$waiter" || { echo "a waiter did not get a free lock" >&2; exit 1; }
 # A holder cut off before it wrote the time does not block later changes for good.
 rm -rf "$lock"; mkdir "$lock"
 sh "$LOCK_TMP/lock.sh" "$lock" 40 || { echo "an abandoned lock without a time was never taken over" >&2; exit 1; }
+# Several waiters find a stale lock at the same moment: one of them gets it, not all.
+for round in 1 2 3 4 5; do
+  mkdir -p "$LOCK_TMP/race$round/settings.lock"
+  echo 1000 > "$LOCK_TMP/race$round/settings.lock/at"
+done
+racers=()
+for round in 1 2 3 4 5; do
+  for _ in 1 2 3 4; do
+    sh "$LOCK_TMP/lock.sh" "$LOCK_TMP/race$round/settings.lock" 40 2>/dev/null & racers+=("$!")
+  done
+done
+sleep 3
+won=0
+for racer in "${racers[@]}"; do
+  # Still waiting is what a loser does; it is stopped here, not waited out.
+  if kill "$racer" 2>/dev/null; then wait "$racer" 2>/dev/null || true
+  elif wait "$racer"; then won=$(( won + 1 )); fi
+done
+[ "$won" = 5 ] || { echo "5 stale locks were taken over by $won waiters, expected one each" >&2; exit 1; }
 rm -rf "$LOCK_TMP"
 echo "SETTINGS_LOCK_OK"
 
