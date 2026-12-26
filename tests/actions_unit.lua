@@ -218,6 +218,22 @@ end
 check("a failed history search is logged, not dropped silently", said, logs[1])
 kv = {}
 
+-- One `atuin kv set` argument can't pass Linux's 128 KiB limit: the oldest commands go first.
+local long = {}
+for i = 1, 1000 do long[i] = { exit = 0, command = "cmd-" .. i .. " " .. ("x"):rep(300) } end
+local big = atuin.build_handoff_payload({ history_limit = 1000 }, { cwd = "/w", note = ("n"):rep(5000), history = long })
+check("a long history still fits one argument", #big < 131072, #big)
+check("the newest commands are the ones kept, in order", big:find("cmd%-999 .*cmd%-1000 ") and not big:find("cmd-1 ", 1, true))
+
+-- A harness given only a label runs its own name, when opened from a handoff too.
+plugin.setup({ kv_handoff = true, harnesses = { claude = { label = "My Claude" } } })
+kv["rex-atuin:handoff/label"] = "harness=claude\ncwd=/w/pane\n"
+reset()
+defined.atuin_handoff.run(ctx, { key = "handoff/label" })
+check("a handoff to a harness without cmd starts that agent, not a bare shell",
+  split.command and split.command[3] == "exec 'claude'", split.command and split.command[3])
+kv = {}
+
 -- Row limits ---------------------------------------------------------------------
 for given, sent in pairs({ [-5] = "1", [0] = "1", [5000] = "1900", [7] = "7" }) do
   replay(ctx, { limit = given })

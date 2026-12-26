@@ -53,4 +53,13 @@ check("chat_days reaches chat as a whole number", arg_after("--days") == "7", ar
 find({ chat_bin = "/opt/chat", chat_days = 0.5 })
 check("a fraction of a day reaches chat as at least a day", arg_after("--days") == "1", arg_after("--days"))
 
+-- "Everything": Atuin takes no date past year 9999 or before year 0.
+for _, days in ipairs({ math.huge, 1e6 }) do
+  ok, err = find({ chat_days = days })
+  check("chat_days = " .. days .. " lists chats from 1970 on", ok and arg_after("--since") == "1970-01-01T00:00:00Z", ok and arg_after("--since") or err)
+end
+
+find({ chat_bin = "/opt/chat", chat_days = math.huge })
+check("chat_days = inf reaches chat as the days since 1970", tonumber(arg_after("--days")) == math.floor(os.time() / 86400), arg_after("--days"))
+
 print(string.format("OPTIONS_UNIT_OK (%d checks)", passed))

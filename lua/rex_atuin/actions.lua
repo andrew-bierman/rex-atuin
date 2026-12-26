@@ -772,7 +772,7 @@ function M.define(cfg)
       end
       local harness = header:match("^harness=([^\n]+)") or header:match("\nharness=([^\n]+)")
       local spec = harness and cfg.harnesses[harness] or nil
-      local argv = spec and spec.cmd or nil
+      local argv = spec and harness_argv(spec, harness) or nil
       local out = split_or_open(cfg, ctx, args.target, argv, target_cwd, {
         env = { REX_ATUIN_HANDOFF_KEY = chosen },
       })
@@ -1057,6 +1057,10 @@ end
     },
     run = function(ctx, args)
       sync_settings(cfg)
+      -- Empty, as an unset shell variable leaves them, is the same as not given.
+      for _, k in ipairs({ "harness", "agent", "host" }) do
+        if args[k] == "" then args[k] = nil end
+      end
       -- Refused before anything is listed or asked.
       if args.fork == true and args.harness and args.harness ~= "" then
         error("cannot combine fork with harness (--in)", 0)
@@ -1124,7 +1128,7 @@ end
         if not r then
           r = link and { session_id = link.chat_id, atuin_id = link.chat_id, harness = link.harness } or nil
         end
-        if not r and (args.harness or args.fork) then
+        if not r and (args.harness or args.fork) and (matches or 0) < 2 then
           -- A handoff can arrive before the chat syncs here; --in syncs first in the new pane.
           r = { session_id = direct, atuin_id = direct }
         end

@@ -157,11 +157,19 @@ end
 
 local function since_arg(days)
   -- os.date refuses a fractional second count (chat_days = 0.3333).
-  return os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor(os.time() - (days or 30) * 86400))
+  -- Not before 1970: Atuin refuses a negative year, and math.huge has no date at all.
+  return os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor(math.max(0, os.time() - (days or 30) * 86400)))
 end
 
 local function from_chat(cfg, bin, words, f, cwd)
-  local argv = { bin, "list", "--days", whole(math.ceil(cfg.chat_days or 30), 1) }
+  -- `chat` reads --print, --host and the like as its own flags wherever they stand, and
+  -- knows no "--" to end them. Atuin's search does.
+  for _, w in ipairs(words) do
+    if w:sub(1, 2) == "--" then return nil end
+  end
+  -- Days since 1970 at most, as in since_arg: `chat` turns them into a date too.
+  local days = math.min(cfg.chat_days or 30, math.floor(os.time() / 86400))
+  local argv = { bin, "list", "--days", whole(math.ceil(days), 1) }
   if f.agent then argv[#argv + 1] = "--agent"; argv[#argv + 1] = f.agent end
   if f.host then argv[#argv + 1] = "--host"; argv[#argv + 1] = f.host end
   if f.here then argv[#argv + 1] = "--here" end
@@ -174,7 +182,10 @@ local function from_chat(cfg, bin, words, f, cwd)
   end
   local out, err = atuin.exec(argv)
   if not out then return nil, err end
-  return rows_from(out), nil
+  local rows = rows_from(out)
+  -- For a single word that is a chat's ID, `chat list` prints the command to resume it.
+  if #rows == 0 and out:find("%S") then return nil, "its output was not a list of chats" end
+  return rows, nil
 end
 
 local from_atuin
