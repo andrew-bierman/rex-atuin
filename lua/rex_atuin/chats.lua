@@ -299,18 +299,29 @@ end
 -- This machine's Atuin host ID (threads carry the host they ran on).
 -- A machine with no local threads has none to read; remember that for a few
 -- minutes so the picker doesn't run atuin once per row.
--- A failed read is not "no threads": retry sooner, and at once when `again` is set.
+-- A failed read is not "no threads": retry that sooner. `again` reads at once in both
+-- cases, as this machine's first chat may be newer than the last read.
 local LOCAL_HOST_RETRY, LOCAL_HOST_ERROR_RETRY = 300, 30
 function M.local_host(cfg, again)
   if cfg._local_host then return cfg._local_host end
-  local wait = cfg._local_host_failed and (again and 0 or LOCAL_HOST_ERROR_RETRY) or LOCAL_HOST_RETRY
-  if cfg._local_host_missing_at and os.time() - cfg._local_host_missing_at < wait then return nil end
+  local wait = cfg._local_host_failed and LOCAL_HOST_ERROR_RETRY or LOCAL_HOST_RETRY
+  if not again and cfg._local_host_missing_at and os.time() - cfg._local_host_missing_at < wait then return nil end
   local out = atuin.exec({ cfg.atuin_bin, "threads", "list", "--this-host", "--limit", "1", "--style", "json" })
   local rows = out and rows_from(out) or {}
   cfg._local_host = rows[1] and rows[1].host or nil
   cfg._local_host_failed = out == nil
+  cfg._no_local_threads = type(out and decode(out)) == "table" and #rows == 0
   cfg._local_host_missing_at = (not cfg._local_host) and os.time() or nil
   return cfg._local_host
+end
+
+-- Whether a chat ran on another machine. A machine with no chats of its own (a new one
+-- that just synced) can't name its host ID, but then every chat with a host is another's.
+function M.ran_elsewhere(cfg, row)
+  if not row.host then return false end
+  local here = M.local_host(cfg, true)
+  if here then return row.host ~= here end
+  return cfg._no_local_threads == true
 end
 
 local function short_host(id)
@@ -449,6 +460,8 @@ function M.find(cfg, query, opts)
             seen[sid] = true
             rows[#rows + 1] = {
               harness = t.harness, session_id = sid, atuin_id = t.id, cwd = t.cwd, title = t.summary,
+              -- Without these it would look closed and local, and resume without a question.
+              host = t.host, updated_at = t.updated_at,
               match = "guess", guess_from = w.window_label ~= "" and w.window_label or w.session_label,
             }
           end

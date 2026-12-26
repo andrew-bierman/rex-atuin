@@ -444,6 +444,19 @@ for _, it in ipairs(last_items or {}) do
   if it.id == PROJ1.session_id and (it.subtitle or ""):find("^guess: same folder as Rex window Harbor dashboard") then guessed = true end
 end
 check("a matching live Rex window offers its folder's chats, labelled as guesses", guessed)
+-- A guess carries when and where the chat last ran, like any other row.
+local guess_seen = PROJ1.updated_at
+PROJ1.updated_at = iso(2)
+reset()
+pick_script = { PROJ1.session_id, "__same__" }
+resume(ctx, { query = "harbor dashboard" })
+check("a guessed chat that may still be running asks first", #calls.split == 0 and last_items[1].id == "fork", last_items[1].id)
+PROJ1.updated_at, PROJ1.host = guess_seen, ELSEWHERE
+reset()
+pick_script = { PROJ1.session_id, "__same__" }
+local gaway = resume(ctx, { query = "harbor dashboard" })
+check("a guessed chat from another machine is not resumed here", #calls.split == 0 and gaway and gaway.host ~= nil, gaway and gaway.message)
+PROJ1.host = HERE
 option("search_rex_titles", false)
 reset()
 local r_off = resume(ctx, { query = "harbor dashboard" })
@@ -747,6 +760,23 @@ down = false
 local later = chats_mod.local_host(hcfg, true)
 rex.exec = real_exec
 check("a failed host lookup is retried, not remembered as no threads", during == nil and later == HERE, later)
+
+-- A new machine: every chat came from sync, so none can name this machine's host ID.
+local new_machine = true
+rex.exec = function(argv, o)
+  if new_machine and argv[4] == "--this-host" then return { ok = true, code = 0, stdout = "[]\n", stderr = "" } end
+  return real_exec(argv, o)
+end
+cfg._local_host = nil
+reset()
+local synced = resume(ctx, { id = AWAY.session_id })
+check("a machine with no chats of its own still sends another machine's chat there", #calls.split == 0 and synced.host ~= nil, synced.message)
+-- Its first own chat arrives right after that read.
+new_machine = false
+reset()
+resume(ctx, { id = OLD.session_id })
+check("the first local chat resumes here at once", #calls.split == 1)
+rex.exec = real_exec
 
 -- workspace= as people type it ---------------------------------------------------------------------------
 for _, typed in ipairs({ "/w/proj/", "../proj", "." }) do
