@@ -15,6 +15,9 @@ import tempfile
 import time
 
 
+# GitHub's raw file host answers 503 now and then.
+CURL_RETRY = ["--retry", "4", "--retry-delay", "2", "--retry-all-errors"]
+
 EXPECTED_ACTIONS = {
     "atuin_replay",
     "atuin_runbooks",
@@ -90,6 +93,7 @@ def test_public_curl_installer(root: Path, base_path: str):
         [
             "curl",
             "-fsSL",
+            *CURL_RETRY,
             "https://raw.githubusercontent.com/andrew-bierman/rex-atuin/main/install.sh",
             "-o",
             str(installer_path),
@@ -152,7 +156,7 @@ def test_amber_readme_snippet(repo_root: Path, root: Path, rex_bin: str):
 
     amber_installer = root / "install-amber.sh"
     run_cmd(
-        ["curl", "-fsSL", "https://raw.githubusercontent.com/rawnly/amber/main/install.sh", "-o", str(amber_installer)],
+        ["curl", "-fsSL", *CURL_RETRY, "https://raw.githubusercontent.com/rawnly/amber/main/install.sh", "-o", str(amber_installer)],
         env=env,
         timeout=60,
     )

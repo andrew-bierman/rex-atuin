@@ -34,13 +34,20 @@ local LOCK_SCRIPT = [=[
 lock=$1 stale=$2
 mkdir -p "${lock%/*}" 2>/dev/null
 [ -d "${lock%/*}" ] && [ -w "${lock%/*}" ] || exit 4
-tries=0
+tries=0 blank=0
 while ! mkdir "$lock" 2>/dev/null; do
   at=$(cat "$lock/at" 2>/dev/null)
   now=$(date +%s)
-  case "$at" in ''|*[!0-9]*) at=$(( now - stale )) ;; esac
+  # No time yet: its holder is about to write one, unless it stays that way for 2 seconds.
+  case "$at" in
+    ''|*[!0-9]*)
+      blank=$(( blank + 1 )) at=$now
+      [ "$blank" -lt 20 ] || at=$(( now - stale )) ;;
+    *) blank=0 ;;
+  esac
   if [ $(( now - at )) -ge "$stale" ] && [ "$tries" -ge 3 ]; then
     rm -rf "$lock"
+    blank=0
     continue
   fi
   tries=$(( tries + 1 ))
