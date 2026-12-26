@@ -419,15 +419,15 @@ function M.codex_thread_titles()
   if not fh then
     return {}, {}
   end
+  -- Codex appends a line each time a chat is renamed: its last line is its newest, in
+  -- both title and place.
   local by_id = {}
   local order = {}
   for line in fh:lines() do
     if line ~= "" then
       local id, name, updated_at = parse_codex_index_line(line)
       if id and id ~= "" and name and name ~= "" then
-        if not by_id[id] then
-          order[#order + 1] = id
-        end
+        order[#order + 1] = id
         by_id[id] = { id = id, title = name, updated_at = updated_at }
       end
     end
@@ -437,8 +437,10 @@ function M.codex_thread_titles()
   local ordered = {}
   for i = #order, 1, -1 do
     local entry = by_id[order[i]]
-    titles[entry.id] = entry.title
-    ordered[#ordered + 1] = entry
+    if not titles[entry.id] then
+      titles[entry.id] = entry.title
+      ordered[#ordered + 1] = entry
+    end
   end
   return titles, ordered
 end
@@ -625,6 +627,8 @@ function M.threads_search(cfg, query, opts)
   end
 
   if not out and #title_hits == 0 then
+    -- A search that finds nothing can exit 1 and print nothing.
+    if err == "exit 1" then err = nil end
     return {}, err
   end
 
@@ -642,6 +646,8 @@ end
 
 -- Most bytes of one history command kept in a handoff.
 M.HANDOFF_COMMAND_BYTES = 2000
+-- Most bytes of the note in a handoff.
+M.HANDOFF_NOTE_BYTES = 8000
 -- Most bytes of a whole handoff. Linux takes at most 128 KiB in one argument.
 M.HANDOFF_BYTES = 120000
 
@@ -668,7 +674,12 @@ function M.build_handoff_payload(cfg, meta)
     lines[#lines + 1] = "window_label=" .. tostring(meta.window_label)
   end
   if meta.note and meta.note ~= "" then
-    lines[#lines + 1] = "note=" .. tostring(meta.note)
+    local note = tostring(meta.note)
+    -- Like a command, a pasted note must not push the one argument past the OS limit.
+    if #note > M.HANDOFF_NOTE_BYTES then
+      note = M.clip(note, M.HANDOFF_NOTE_BYTES) .. " ...(clipped)"
+    end
+    lines[#lines + 1] = "note=" .. note
   end
   if meta.history and #meta.history > 0 then
     lines[#lines + 1] = "## Recent Commands"
@@ -696,6 +707,34 @@ end
 -- ---------------------------------------------------------------------------
 -- JSON helpers (prefer rex.json; flat-object fallback for standalone Lua / e2e)
 -- ---------------------------------------------------------------------------
+-- A code point as UTF-8.
+local function utf8_char(cp)
+  if cp < 0x80 then return string.char(cp) end
+  if cp < 0x800 then return string.char(0xC0 + math.floor(cp / 0x40), 0x80 + cp % 0x40) end
+  if cp < 0x10000 then
+    return string.char(0xE0 + math.floor(cp / 0x1000), 0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
+  end
+  return string.char(0xF0 + math.floor(cp / 0x40000), 0x80 + math.floor(cp / 0x1000) % 0x40,
+    0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
+end
+
+-- The \uXXXX escape whose digits start at pos, joining a surrogate pair. Returns the
+-- UTF-8 text and where the escape ends, or nil when it is not a valid escape.
+local function parse_json_unicode(s, pos)
+  local hex = s:match("^%x%x%x%x", pos)
+  if not hex then return nil end
+  local cp, after = tonumber(hex, 16), pos + 4
+  if cp >= 0xD800 and cp <= 0xDBFF then
+    local low = s:match("^\\u(%x%x%x%x)", after)
+    low = low and tonumber(low, 16)
+    if not (low and low >= 0xDC00 and low <= 0xDFFF) then return nil end
+    cp, after = 0x10000 + (cp - 0xD800) * 0x400 + (low - 0xDC00), after + 6
+  elseif cp >= 0xDC00 and cp <= 0xDFFF then
+    return nil
+  end
+  return utf8_char(cp), after
+end
+
 local function parse_json_string(s, pos)
   if s:sub(pos, pos) ~= '"' then return nil end
   local i, out = pos + 1, {}
@@ -709,6 +748,13 @@ local function parse_json_string(s, pos)
       if esc == "n" then out[#out + 1] = "\n"
       elseif esc == "r" then out[#out + 1] = "\r"
       elseif esc == "t" then out[#out + 1] = "\t"
+      elseif esc == "b" then out[#out + 1] = "\8"
+      elseif esc == "f" then out[#out + 1] = "\12"
+      elseif esc == "u" then
+        local text, after = parse_json_unicode(s, i + 1)
+        if not text then return nil end
+        out[#out + 1] = text
+        i = after - 1
       elseif esc == '"' or esc == "\\" or esc == "/" then out[#out + 1] = esc
       else return nil end
     else
@@ -755,8 +801,16 @@ local function decode_flat_json(text)
   return out
 end
 
+local JSON_CONTROL = { ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t", ["\8"] = "\\b", ["\12"] = "\\f" }
+
+-- JSON allows no raw control character inside a string.
 local function json_escape(s)
-  return tostring(s):gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("\n", "\\n"):gsub("\r", "\\r"):gsub("\t", "\\t")
+  local escaped = tostring(s):gsub("\\", "\\\\"):gsub('"', '\\"')
+  escaped = escaped:gsub("%c", function(c)
+    if c == "\127" then return nil end
+    return JSON_CONTROL[c] or string.format("\\u%04x", c:byte())
+  end)
+  return escaped
 end
 
 local function json_encode_flat(tbl)
