@@ -768,4 +768,11 @@ check("a chat variable the Rex server carries links no pane; a pane's own still 
   from_env["blk-plain"] == nil and from_env["blk-chat"] and from_env["blk-chat"].chat_id == "real-chat-1",
   from_env["blk-plain"] and from_env["blk-plain"].chat_id)
 
+-- An id with a space before a dash is trimmed, then refused as an option, never looked up.
+reset()
+local sok, serr = pcall(resume, ctx, { id = " -x", target = "split" })
+check("an id padded before a dash is refused like a bare dash", not sok and tostring(serr):find("invalid thread id", 1, true) ~= nil, serr)
+local wok, werr = pcall(resume, ctx, { id = "   " })
+check("a blank id is refused as empty", not wok and tostring(werr):find("cannot be empty", 1, true) ~= nil, werr)
+
 print(string.format("RESUME_UNIT_OK (%d checks)", passed))

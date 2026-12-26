@@ -1050,6 +1050,9 @@ end
         local _, herr = atuin.normalize_thread_harness(args.harness)
         if herr then error(herr .. ": " .. args.harness, 0) end
       end
+      -- Trimmed first: an id with a space before a dash would slip past the "-" check below
+      -- and reach Atuin as an option once its lookup trims it.
+      if type(args.id) == "string" then args.id = (args.id:gsub("^%s+", ""):gsub("%s+$", "")) end
       if args.id == "" then error("invalid thread id: an id cannot be empty", 0) end
       check_target(cfg, ctx, args.target, true)
       local cwd = pane_cwd(ctx)

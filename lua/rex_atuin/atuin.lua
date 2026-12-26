@@ -474,9 +474,10 @@ local function decode_threads_json(out, codex_titles)
   if not (type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil) then
     return nil
   end
-  local decoded = rex.json.decode(out)
-  if type(decoded) ~= "table" then
-    return nil
+  -- Atuin can print a warning ahead of the JSON, and a decoder may raise on it.
+  local ok, decoded = pcall(rex.json.decode, out)
+  if not ok or type(decoded) ~= "table" then
+    return nil, "could not read atuin's thread list (unexpected output)"
   end
   local threads = {}
   for _, item in ipairs(decoded) do
@@ -519,10 +520,12 @@ function M.threads_list(cfg, opts)
   end
 
   local codex_titles = M.codex_thread_titles()
-  local decoded = decode_threads_json(out, codex_titles)
+  local decoded, derr = decode_threads_json(out, codex_titles)
   if decoded then
     return decoded, nil
   end
+  -- Asked for JSON and got something else: plain-text parsing would invent threads from it.
+  if use_json then return {}, derr end
 
   return parse_threads_plain(out), nil
 end
@@ -569,8 +572,14 @@ function M.threads_search(cfg, query, opts)
 
   local atuin_hits = {}
   if out then
-    local decoded = decode_threads_json(out, codex_titles)
-    atuin_hits = decoded or parse_threads_plain(out)
+    local decoded, derr = decode_threads_json(out, codex_titles)
+    if decoded then
+      atuin_hits = decoded
+    elseif use_json then
+      out, err = nil, derr
+    else
+      atuin_hits = parse_threads_plain(out)
+    end
   end
 
   local seen_ids = {}
