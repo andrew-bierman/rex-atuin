@@ -1377,7 +1377,9 @@ end
     keywords = "atuin settings config preferences split target ratio history subagents reset",
     args = { key = "string?", value = "string?", reset = "boolean?" },
     run = function(_, args)
-      sync_settings(cfg)
+      if not (args.reset or args.key == "reset" or (args.key and args.value ~= nil)) then
+        sync_settings(cfg)
+      end
 
       local function do_reset()
         config.apply_overrides(cfg, {})
