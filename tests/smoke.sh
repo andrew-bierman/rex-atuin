@@ -12,6 +12,27 @@ else
   echo "rex not on PATH; skipped rex config check"
 fi
 
+echo "=== settings lock: one holder at a time ==="
+LOCK_TMP="$(mktemp -d "$CACHE_TMP/lock.XXXXXXXX")"
+trap 'rm -rf "$LOCK_TMP"' EXIT
+sed -n '/^local LOCK_SCRIPT = \[=\[$/,/^\]=\]$/p' "$ROOT/lua/rex_atuin/actions.lua" | sed '1d;$d' > "$LOCK_TMP/lock.sh"
+[ -s "$LOCK_TMP/lock.sh" ] || { echo "LOCK_SCRIPT not found in actions.lua" >&2; exit 1; }
+lock="$LOCK_TMP/state/settings.lock"
+mkdir -p "$lock"; date +%s > "$lock/at"
+sh "$LOCK_TMP/lock.sh" "$lock" 40 & waiter=$!
+sleep 0.6
+# The lock changes hands: its next holder has made the folder and not yet written the time.
+rm -rf "$lock"; mkdir "$lock"
+sleep 0.5
+[ ! -e "$lock/at" ] || { echo "a waiter took a lock that was just made" >&2; exit 1; }
+rm -rf "$lock"
+wait "$waiter" || { echo "a waiter did not get a free lock" >&2; exit 1; }
+# A holder cut off before it wrote the time does not block later changes for good.
+rm -rf "$lock"; mkdir "$lock"
+sh "$LOCK_TMP/lock.sh" "$lock" 40 || { echo "an abandoned lock without a time was never taken over" >&2; exit 1; }
+rm -rf "$LOCK_TMP"
+echo "SETTINGS_LOCK_OK"
+
 echo "=== 2. lua helper & fake-atuin unit check ==="
 FAKE_BIN="$(mktemp -d "$CACHE_TMP/fake-atuin.XXXXXXXX")"
 trap 'rm -rf "$FAKE_BIN"' EXIT
