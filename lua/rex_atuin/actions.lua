@@ -469,7 +469,11 @@ local function save_handoff(cfg, ctx, cwd, key, harness, note, settings_err)
       rex.log("warn", "rex-atuin: handoff saved without recent commands, synced settings could not be read: " .. tostring(settings_err))
     end
   elseif cfg.history_limit ~= 0 then
-    hist = atuin.recent_history(cfg, cwd, { limit = cfg.history_limit })
+    local herr
+    hist, herr = atuin.recent_history(cfg, cwd, { limit = cfg.history_limit })
+    if herr and rex.log ~= nil then
+      rex.log("warn", "rex-atuin: handoff saved without recent commands, history search failed: " .. tostring(herr))
+    end
   end
   local session_label, window_label = current_rex_labels(ctx)
   local payload = atuin.build_handoff_payload(cfg, {

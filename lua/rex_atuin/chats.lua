@@ -150,12 +150,18 @@ function M.chat_bin(cfg)
   return nil
 end
 
+-- A count for a command line: whole, since a float prints as "7.0" and Atuin refuses that.
+local function whole(n, at_least)
+  return string.format("%d", math.max(at_least, math.floor(math.min(n, 1e9))))
+end
+
 local function since_arg(days)
-  return os.date("!%Y-%m-%dT%H:%M:%SZ", os.time() - (days or 30) * 86400)
+  -- os.date refuses a fractional second count (chat_days = 0.3333).
+  return os.date("!%Y-%m-%dT%H:%M:%SZ", math.floor(os.time() - (days or 30) * 86400))
 end
 
 local function from_chat(cfg, bin, words, f, cwd)
-  local argv = { bin, "list", "--days", tostring(cfg.chat_days or 30) }
+  local argv = { bin, "list", "--days", whole(math.ceil(cfg.chat_days or 30), 1) }
   if f.agent then argv[#argv + 1] = "--agent"; argv[#argv + 1] = f.agent end
   if f.host then argv[#argv + 1] = "--host"; argv[#argv + 1] = f.host end
   if f.here then argv[#argv + 1] = "--here" end
@@ -179,7 +185,7 @@ function from_atuin(cfg, words, limit, f)
     -- Filters run on Atuin's best matches, so let Atuin apply the agent itself and
     -- read further for the ones it can't apply, or most matches are never seen.
     local narrow = f.host or f.here or f.open or f.closed
-    argv = { cfg.atuin_bin, "threads", "search", "--limit", tostring(cfg.search_limit or (narrow and 2000 or 200)), "--style", "json" }
+    argv = { cfg.atuin_bin, "threads", "search", "--limit", whole(cfg.search_limit or (narrow and 2000 or 200), 1), "--style", "json" }
     if f.agent and HARNESSES[f.agent] then
       argv[#argv + 1] = "--harness"
       argv[#argv + 1] = f.agent
