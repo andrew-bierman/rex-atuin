@@ -133,15 +133,20 @@ function M.save(records, path)
   if dir and dir ~= "" and type(rex) == "table" and rex.exec ~= nil then
     rex.exec({ "/bin/mkdir", "-p", dir }, { timeout = 5 })
   end
-  local start = math.max(1, #records - MAX_RECORDS + 1)
+  -- Over the limit, the oldest closed links go first. A link still open can be the oldest
+  -- in the file, and for an idle Codex pane nothing else says which chat it runs.
+  local keep, extra = {}, #records - MAX_RECORDS
+  for _, rec in ipairs(records) do
+    if extra > 0 and not rec.open then extra = extra - 1 else keep[#keep + 1] = rec end
+  end
   -- A temp name per writer: the recorder and Atuin: Resume can save at the same time.
   local tmp = string.format("%s.%d.%s.tmp", path, os.time(), (tostring({}):match("0x(%x+)") or tostring(math.random(1, 1e9))))
   local fh, err = io.open(tmp, "w")
   if not fh then return nil, err end
   local wok, werr = true, nil
-  for i = start, #records do
+  for i = math.max(1, #keep - MAX_RECORDS + 1), #keep do
     -- An empty Lua table encodes as {}, and readers expect a list of names or none.
-    local rec = records[i]
+    local rec = keep[i]
     if type(rec.names) == "table" and #rec.names == 0 then rec.names = nil end
     wok, werr = fh:write(j.encode(rec), "\n")
     if not wok then break end
@@ -303,7 +308,9 @@ function M.chats_from_env(blocks)
   -- A Rex server started from inside an agent hands that agent's variable to every
   -- pane; it says nothing about what a pane runs. What the server carries is read
   -- from the process that started a pane's first program. (os.getenv is not enough:
-  -- in `rex do file.lua`, as the recorder runs, it is the typing shell's.)
+  -- in `rex do file.lua`, as the recorder runs, it is the typing shell's. Typed in an
+  -- agent's pane, those variables name that pane's own chat, so they rule out nothing.)
+  local in_pane = (os.getenv("REX_BLOCK") or "") ~= ""
   local inherited = {}
   for _, p in ipairs(procs) do
     local parent = p.block and p.ppid and by_pid[p.ppid]
@@ -319,7 +326,7 @@ function M.chats_from_env(blocks)
     if blk and want[blk] and not out[blk] then
       for _, e in ipairs(M.SESSION_ENV) do
         local id = p.text:match("%f[%w_]" .. e.var .. "=([%w%-_]+)")
-        if id and id ~= "" and id ~= os.getenv(e.var) and not inherited[e.var .. "=" .. id] then
+        if id and id ~= "" and (in_pane or id ~= os.getenv(e.var)) and not inherited[e.var .. "=" .. id] then
           out[blk] = { harness = e.harness, chat_id = id, source = "env:" .. e.var }
           break
         end

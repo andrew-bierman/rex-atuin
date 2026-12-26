@@ -646,6 +646,12 @@ for i = 1, 2001 do big[i] = { block_id = "b" .. i, chat_id = "c" .. i } end
 assert(links.save(big, store))
 local kept = links.load(store)
 check("the store keeps the newest 2000 links", #kept == 2000 and kept[1].block_id == "b2" and kept[2000].block_id == "b2001")
+big = {}
+for i = 1, 2001 do big[i] = { block_id = "b" .. i, chat_id = "c" .. i, open = i == 1 } end
+assert(links.save(big, store))
+kept = links.load(store)
+check("a full store drops a closed link before an open one",
+  #kept == 2000 and kept[1].block_id == "b1" and kept[2].block_id == "b3" and kept[2000].block_id == "b2001", kept[1].block_id)
 assert(links.save({ { block_id = "b1", chat_id = "c1", names = {} } }, store))
 local real_load, loads = links.load, 0
 links.load = function(p)
@@ -675,7 +681,7 @@ check("other sessions are attached for the read, with their folder, then detache
   two_complete and #two == 1 and two[1].cwd == "/w/two" and detached and not attached)
 
 -- The `chat` helper --------------------------------------------------------------------------------
-local chat_argv, chat_ok = nil, true
+local chat_argv, chat_ok, chat_says = nil, true, nil
 local ccfg = { atuin_bin = "atuin", chat_bin = "/x/chat", chat_days = 7 }
 local real_exec = rex.exec
 rex.exec = function(argv, o)
@@ -683,6 +689,7 @@ rex.exec = function(argv, o)
     if x == "/x/chat" then
       chat_argv = table.concat(argv, " ")
       if not chat_ok then return { ok = false, code = 1, stdout = "", stderr = "boom" } end
+      if chat_says then return { ok = true, code = 0, stdout = chat_says, stderr = "" } end
       return { ok = true, code = 0, stdout = encode(OLD) .. "\n" .. encode(B) .. "\n", stderr = "" }
     end
   end
@@ -693,6 +700,17 @@ check("the chat helper gets the words and filters, and its ndjson is read",
   csrc == "chat" and chat_argv == "/x/chat list --days 7 --agent codex foo" and #crow == 1 and crow[1].session_id == B.session_id, chat_argv)
 chats_mod.find(ccfg, "", { links = {}, cwd = "/w/start", filters = { here = true } })
 check("the chat helper runs in the folder for is:here", chat_argv:find("rex-atuin /w/start /x/chat list --days 7 --here", 1, true) ~= nil, chat_argv)
+-- `chat list <id>` prints the resume command instead of a list, and reads --words as its own flags.
+chat_says = "cd -- /w && codex resume " .. B.session_id .. "\n"
+crow, csrc = chats_mod.find(ccfg, B.session_id .. " agent:codex", { links = {} })
+check("an ID with a filter still finds its chat when chat prints a command",
+  csrc == "atuin" and #crow == 1 and crow[1].session_id == B.session_id, #crow)
+chat_says, chat_argv = "", nil
+crow, csrc = chats_mod.find(ccfg, "zzz", { links = {} })
+check("no output from chat is no matches, not a failure", csrc == "chat" and #crow == 0)
+chat_says, chat_argv = nil, nil
+crow, csrc = chats_mod.find(ccfg, "lighthouse --print", { links = {} })
+check("a searched word that is a chat flag is searched, not obeyed", csrc == "atuin" and chat_argv == nil and #crow == 0, chat_argv)
 chat_ok = false
 crow, csrc = chats_mod.find(ccfg, "lighthouse", { links = {} })
 check("a failing chat helper falls back to Atuin", csrc == "atuin" and #crow == 1)
@@ -797,6 +815,38 @@ local from_env = require("rex_atuin.links").chats_from_env({ { block_id = "blk-p
 check("a chat variable the Rex server carries links no pane; a pane's own still does",
   from_env["blk-plain"] == nil and from_env["blk-chat"] and from_env["blk-chat"].chat_id == "real-chat-1",
   from_env["blk-plain"] and from_env["blk-plain"].chat_id)
+
+-- `rex do recorder.lua` typed (or run by an agent) in a pane carries that pane's own variables.
+local real_getenv = os.getenv
+local function own_env(in_pane)
+  os.getenv = function(k) -- luacheck: ignore 122
+    if k == "CLAUDE_CODE_SESSION_ID" then return "real-chat-1" end
+    if k == "REX_BLOCK" then return in_pane and "blk-chat" or nil end
+    return real_getenv(k)
+  end
+  local got = require("rex_atuin.links").chats_from_env({ { block_id = "blk-chat" } })
+  os.getenv = real_getenv -- luacheck: ignore 122
+  return got["blk-chat"]
+end
+check("a recorder started from an agent's pane still links that pane", own_env(true) ~= nil)
+check("a variable the server itself carries is still ignored", own_env(false) == nil)
+
+-- Empty arguments mean "not given", as an unset shell variable leaves them.
+reset()
+local eok, eres = pcall(resume, ctx, { id = OLD.session_id, harness = "", agent = "", host = "" })
+check("an empty harness= resumes in the chat's own agent", eok and #calls.split == 1 and eres.harness == nil, eres)
+reset()
+resume(ctx, { agent = "", host = "" })
+check("empty agent= and host= filter nothing", has_item(last_items, { session_id = "__search__" }) ~= nil)
+
+-- Several chats share the prefix: opening a pane would only show Atuin's refusal.
+for _, how in ipairs({ { harness = "codex" }, { fork = true } }) do
+  reset()
+  how.id = "1000000"
+  local many = resume(ctx, how)
+  check("an ambiguous ID with " .. (how.fork and "fork" or "harness") .. " asks for more of the ID",
+    #calls.split == 0 and tostring(many.message):find("use more of the ID", 1, true) ~= nil, many.message)
+end
 
 -- An id with a space before a dash is trimmed, then refused as an option, never looked up.
 reset()

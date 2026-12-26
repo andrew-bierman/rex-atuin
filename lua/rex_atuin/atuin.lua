@@ -642,6 +642,8 @@ end
 
 -- Most bytes of one history command kept in a handoff.
 M.HANDOFF_COMMAND_BYTES = 2000
+-- Most bytes of a whole handoff. Linux takes at most 128 KiB in one argument.
+M.HANDOFF_BYTES = 120000
 
 function M.build_handoff_payload(cfg, meta)
   local lines = {
@@ -670,16 +672,23 @@ function M.build_handoff_payload(cfg, meta)
   end
   if meta.history and #meta.history > 0 then
     lines[#lines + 1] = "## Recent Commands"
-    for i, item in ipairs(meta.history) do
-      if i > (cfg.history_limit or 8) then break end
-      -- The payload is one argv entry of `atuin kv set`; a huge pasted command must not
-      -- push it past the OS argument limit.
+    -- The payload is one argv entry of `atuin kv set`: neither a huge pasted command nor
+    -- a long list may push it past the OS argument limit. The list is oldest first, so
+    -- fill the room left from its end.
+    local room = M.HANDOFF_BYTES - #table.concat(lines, "\n")
+    local newest_first = {}
+    for i = math.min(#meta.history, cfg.history_limit or 8), 1, -1 do
+      local item = meta.history[i]
       local command = tostring(item.command)
       if #command > M.HANDOFF_COMMAND_BYTES then
         command = M.clip(command, M.HANDOFF_COMMAND_BYTES) .. " ...(clipped)"
       end
-      lines[#lines + 1] = string.format("[%s] %s", tostring(item.exit), command)
+      local line = string.format("[%s] %s", tostring(item.exit), command)
+      room = room - #line - 1
+      if room < 0 then break end
+      newest_first[#newest_first + 1] = line
     end
+    for i = #newest_first, 1, -1 do lines[#lines + 1] = newest_first[i] end
   end
   return table.concat(lines, "\n")
 end
