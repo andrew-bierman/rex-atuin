@@ -22,9 +22,9 @@ fh:write('{"id":"B","thread_name":"b","updated_at":"2026-02-01T00:00:00Z"}\n')
 fh:write('{"id":"A","thread_name":"renamed a","updated_at":"2026-03-01T00:00:00Z"}\n')
 fh:close()
 local real_getenv = os.getenv
-os.getenv = function(name) if name == "CODEX_HOME" then return codex_home end return real_getenv(name) end
+os.getenv = function(name) if name == "CODEX_HOME" then return codex_home end return real_getenv(name) end -- luacheck: ignore 122
 local titles, ordered = atuin.codex_thread_titles()
-os.getenv = real_getenv
+os.getenv = real_getenv -- luacheck: ignore 122
 check("a renamed codex chat keeps its newest title", titles.A == "renamed a", titles.A)
 check("a renamed codex chat moves to the newest end of the list", ordered[1] and ordered[1].id == "A" and ordered[2].id == "B",
   ordered[1] and ordered[1].id)
