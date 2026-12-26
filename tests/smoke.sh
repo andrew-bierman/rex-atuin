@@ -362,6 +362,20 @@ EOF
     local enriched = a.threads_list(cfg, 5)
     assert(#enriched == 1 and enriched[1].summary == "Explore simple macOS tiling", "expected threads_list to enrich codex title")
 
+    -- Regression: output rex.json cannot decode (a warning ahead of the JSON) is an error, not a raised
+    -- Lua error and not threads invented from the text.
+    _G.rex.exec = setmetatable({}, {
+      __call = function(_, argv)
+        if argv[2] == "threads" then return { ok = true, code = 0, stdout = "warning: stale\n[{oops", stderr = "" } end
+        return prev_exec(argv)
+      end,
+    })
+    _G.rex.json.decode = function() error("bad json") end
+    local bad_list, bad_list_err = a.threads_list(cfg, 5)
+    assert(#bad_list == 0 and bad_list_err and bad_list_err:find("unexpected output", 1, true), "undecodable threads list should report an error")
+    local bad_search, bad_search_err = a.threads_search(cfg, "zzz-no-codex-title", { limit = 5 })
+    assert(#bad_search == 0 and bad_search_err and bad_search_err:find("unexpected output", 1, true), "undecodable threads search should report an error")
+
     _G.rex.exec, _G.rex.json.decode, _G.rex.ui.pick = prev_exec, prev_decode, prev_pick
 
     local cfg_default = require("rex_atuin.config").merge({})
