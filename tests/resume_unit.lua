@@ -705,7 +705,7 @@ chat_says = "cd -- /w && codex resume " .. B.session_id .. "\n"
 crow, csrc = chats_mod.find(ccfg, B.session_id .. " agent:codex", { links = {} })
 check("an ID with a filter still finds its chat when chat prints a command",
   csrc == "atuin" and #crow == 1 and crow[1].session_id == B.session_id, #crow)
-chat_says, chat_argv = "", nil
+chat_says = ""
 crow, csrc = chats_mod.find(ccfg, "zzz", { links = {} })
 check("no output from chat is no matches, not a failure", csrc == "chat" and #crow == 0)
 chat_says, chat_argv = nil, nil
@@ -843,9 +843,9 @@ check("empty agent= and host= filter nothing", has_item(last_items, { session_id
 for _, how in ipairs({ { harness = "codex" }, { fork = true } }) do
   reset()
   how.id = "1000000"
-  local many = resume(ctx, how)
+  local many_chats = resume(ctx, how)
   check("an ambiguous ID with " .. (how.fork and "fork" or "harness") .. " asks for more of the ID",
-    #calls.split == 0 and tostring(many.message):find("use more of the ID", 1, true) ~= nil, many.message)
+    #calls.split == 0 and tostring(many_chats.message):find("use more of the ID", 1, true) ~= nil, many_chats.message)
 end
 
 -- An id with a space before a dash is trimmed, then refused as an option, never looked up.
