@@ -3,7 +3,7 @@ local actions = require("rex_atuin.actions")
 
 local M = {}
 
-M.version = "0.0.0"
+M.version = "0.3.4"
 
 -- Only defined with kv_handoff = true.
 local KV_ACTIONS = { atuin_switch_harness = true, atuin_switch_profile = true, atuin_handoff = true }
