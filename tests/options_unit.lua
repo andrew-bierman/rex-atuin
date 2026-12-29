@@ -100,4 +100,14 @@ check("a NaN override leaves the init.lua value", cfg.split_ratio == 0.65, cfg.s
 check("a NaN override is not recorded, and the others apply",
   cfg._overrides.split_ratio == nil and cfg._overrides.target == "new_window" and cfg.target == "new_window")
 
+-- A harness_order entry without a harness is skipped by the picker, so setup() says so.
+cfg, logged = merged({ harness_order = { "codx", "claude", "codx" } })
+check("a harness_order name without a harness is logged once",
+  count(logged, "harness_order names codx, which has no harness") == 1 and #logged == 1, table.concat(logged, "\n"))
+check("harness_order itself is unchanged", table.concat(cfg.harness_order, " ") == "codx claude codx", table.concat(cfg.harness_order, " "))
+cfg, logged = merged({ harness_order = { "mine", "claude" }, harnesses = { mine = { cmd = { "mine" } } } })
+check("a harness_order name with a custom harness is not logged", cfg.harnesses.mine ~= nil and #logged == 0, table.concat(logged, "\n"))
+cfg, logged = merged({})
+check("the default harness_order is not logged", #cfg.harness_order == 5 and #logged == 0, table.concat(logged, "\n"))
+
 print(string.format("OPTIONS_UNIT_OK (%d checks)", passed))

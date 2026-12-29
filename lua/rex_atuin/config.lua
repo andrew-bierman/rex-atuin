@@ -340,6 +340,14 @@ function M.merge(opts)
       end
     end
   end
+  -- After the loop: `harnesses` may be read after `harness_order`.
+  local warned = {}
+  for _, name in ipairs(cfg.harness_order) do
+    if not cfg.harnesses[name] and not warned[name] then
+      warned[name] = true
+      warn("harness_order names " .. name .. ", which has no harness; skipped in the picker")
+    end
+  end
   cfg._base = snapshot_base(cfg)
   cfg._overrides = {}
   return cfg
