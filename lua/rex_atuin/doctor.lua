@@ -57,6 +57,15 @@ local function timed_out(err)
   return tostring(err):find("^timed out") ~= nil
 end
 
+-- Why a history or chat call failed, in Atuin's words. A call that fails with nothing on
+-- stderr leaves what it printed as the reason: a history record (tab-separated) or a
+-- JSON document. Those are the user's commands and chats, so they are not repeated.
+local function reason(err)
+  local text = tostring(err or "")
+  if text:find("\t", 1, true) or text:find("^%s*[%[{]") then return "it failed without saying why" end
+  return first_line(text)
+end
+
 local function run_atuin(st, ...)
   return atuin.exec({ st.cfg.atuin_bin, ... }, { timeout = TIMEOUT })
 end
@@ -137,22 +146,34 @@ local function check_settings(st)
   end
   -- Names only. The values are the user's, and validate_setting's message repeats them.
   local set, bad = {}, {}
+  local pinned = false
   for _, key in ipairs(config.SETTING_KEYS) do
     if saved[key] ~= nil then
       local val = config.validate_setting(key, saved[key])
-      local into = val == nil and bad or set
-      into[#into + 1] = key
+      if val == nil then
+        bad[#bad + 1] = key
+      elseif key == "history_limit" and type(st.cfg._base) == "table" and st.cfg._base.history_limit == 0 then
+        -- As config.apply_overrides has it: init.lua's history_limit = 0 is never overridden.
+        pinned = true
+      else
+        set[#set + 1] = key
+      end
     end
   end
   if #bad > 0 then
     return warn("Some synced settings are ignored", "invalid value saved for: " .. table.concat(bad, ", "),
       "set them again in Atuin: Settings")
   end
-  return ok("Synced settings can be read",
-    #set > 0 and ("set over init.lua: " .. table.concat(set, ", ")) or "none set; the init.lua values apply")
+  local detail = #set > 0 and ("set over init.lua: " .. table.concat(set, ", ")) or "none set; the init.lua values apply"
+  if pinned then
+    detail = detail .. "; a saved history_limit is not used, because init.lua sets history_limit = 0"
+  end
+  return ok("Synced settings can be read", detail)
 end
 
 local function decode_list(out)
+  -- Nothing printed is no chats, as chats.lua reads it: not an Atuin that needs updating.
+  if not out:find("%S") then return {} end
   if type(rex) == "table" and type(rex.json) == "table" and rex.json.decode ~= nil then
     local decoded, doc = pcall(rex.json.decode, out)
     if decoded and type(doc) == "table" then return doc end
@@ -165,7 +186,7 @@ local function check_threads(st)
   local out, err = run_atuin(st, "threads", "list", "--limit", "1", "--style", "json")
   if not out then
     if timed_out(err) then st.stalled = true end
-    return fail("Chats can't be listed", "atuin threads: " .. first_line(err),
+    return fail("Chats can't be listed", "atuin threads: " .. reason(err),
       "Atuin's threads need its daemon: start it with `atuin daemon start` and check `atuin daemon status`")
   end
   local list = decode_list(out)
@@ -192,7 +213,7 @@ local function check_history(st)
   if st.stalled then return not_checked("Shell history", "Atuin let another call time out") end
   local entries, err = atuin.recent_history(st.cfg, nil, { limit = 1, global = true })
   if err then
-    return fail("Shell history can't be read", "atuin search: " .. first_line(err),
+    return fail("Shell history can't be read", "atuin search: " .. reason(err),
       "run `atuin search --limit 1` in a shell to see why; Atuin: Replay needs it")
   end
   if #entries == 0 then
@@ -231,6 +252,11 @@ local function check_links()
   if err then
     return fail("Links file can't be read", first_line(err),
       "fix the permissions of " .. path .. "; until then Resume can't match closed panes to chats")
+  end
+  -- /bin/test is not everywhere (NixOS, Alpine, a Debian without merged /usr). Where it
+  -- does not run, every answer below would read as "not there" and "not writable".
+  if not test_path("-d", "/") then
+    return info("Links folder not checked", path .. "; /bin/test did not run here, so whether the folder can be written is not known")
   end
   -- The folder may not exist yet: then what counts is the nearest one that does.
   local dir = path:match("^(.+)/[^/]*$") or "/"
