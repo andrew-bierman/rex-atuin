@@ -107,6 +107,12 @@ local VALID_DIRECTIONS = {
 }
 local VALID_SIDES = { after = true, before = true }
 
+-- NaN is false in every range comparison, and neither NaN nor an infinity can be written
+-- as JSON: one of them in the synced settings value makes it unreadable on every machine.
+local function finite(n)
+  return n == n and n ~= math.huge and n ~= -math.huge
+end
+
 function M.validate_setting(key, raw)
   if not M.SETTING_SPECS[key] then
     return nil, "unknown setting: " .. tostring(key)
@@ -131,7 +137,7 @@ function M.validate_setting(key, raw)
     return v, nil
   elseif key == "split_ratio" then
     local n = tonumber(raw)
-    if not n then
+    if not n or not finite(n) then
       return nil, "invalid split_ratio: " .. tostring(raw) .. " (expected number between 0 and 1)"
     end
     if n > 1 and n < 100 then
@@ -144,7 +150,7 @@ function M.validate_setting(key, raw)
   elseif key == "history_limit" then
     local n = tonumber(raw)
     -- The bound keeps the number one `atuin search --limit` accepts.
-    if not n or n < 0 or n > M.MAX_HISTORY_LIMIT or math.floor(n) ~= n then
+    if not n or not finite(n) or n < 0 or n > M.MAX_HISTORY_LIMIT or math.floor(n) ~= n then
       return nil, "invalid history_limit: " .. tostring(raw) .. " (expected an integer from 0 to " .. M.MAX_HISTORY_LIMIT .. ")"
     end
     return math.floor(n), nil
