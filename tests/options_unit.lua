@@ -119,7 +119,9 @@ for typo, want in pairs({ targt = "target", tagret = "target", split_ration = "s
   local line = unknown(typo)
   check("unknown option " .. typo .. " suggests " .. want, line == "rex-atuin: unknown option: " .. typo .. " (did you mean " .. want .. "?)", line)
 end
-for _, far in ipairs({ "completely_unrelated", "tar", 7 }) do
+-- Nothing is suggested when no option is near, or when two are: chat_dan is two edits from
+-- both chat_bin and chat_days, and naming either would be a guess.
+for _, far in ipairs({ "completely_unrelated", "tar", "chat_dan", 7 }) do
   local line = unknown(far)
   check("unknown option " .. far .. " suggests nothing", line == "rex-atuin: unknown option: " .. far, line)
 end
