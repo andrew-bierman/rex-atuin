@@ -174,6 +174,22 @@ function M.git_context(cwd)
   }
 end
 
+-- A throwaway 32-hex-digit session ID. Good across Lua 5.1, LuaJIT and 5.4: a
+-- 4-digit group never overflows math.random's signed 32-bit range, and %04x
+-- prints exactly 4 characters (Lua 5.1 prints a negative %08x as 16).
+local session_seeded = false
+local function random_session_id()
+  if not session_seeded then
+    math.randomseed(os.time())
+    session_seeded = true
+  end
+  local groups = {}
+  for i = 1, 8 do
+    groups[i] = string.format("%04x", math.random(0, 0xffff))
+  end
+  return table.concat(groups)
+end
+
 -- recent_history queries `atuin search` scoped to cwd (and optional non-zero exits).
 function M.recent_history(cfg, cwd, opts)
   opts = opts or {}
@@ -184,10 +200,7 @@ function M.recent_history(cfg, cwd, opts)
   if not session or session == "" then
     local bin = cfg.atuin_bin
     if type(rex) == "table" and rex.exec ~= nil then bin = resolve_bin(bin) end
-    math.randomseed(os.time())
-    argv = { "/usr/bin/env", string.format("ATUIN_SESSION=%08x%08x%08x%08x",
-      math.random(0, 0x7fffffff), math.random(0, 0x7fffffff), math.random(0, 0x7fffffff), math.random(0, 0x7fffffff)),
-      bin, "search" }
+    argv = { "/usr/bin/env", "ATUIN_SESSION=" .. random_session_id(), bin, "search" }
   end
   if not opts.global and cwd and cwd ~= "" then
     argv[#argv + 1] = "--cwd"
