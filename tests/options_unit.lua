@@ -110,4 +110,18 @@ check("a harness_order name with a custom harness is not logged", cfg.harnesses.
 cfg, logged = merged({})
 check("the default harness_order is not logged", #cfg.harness_order == 5 and #logged == 0, table.concat(logged, "\n"))
 
+-- A mistyped option names the option it is close to, and only that one.
+local function unknown(key)
+  local _, lines = merged({ [key] = "x" })
+  return #lines == 1 and lines[1] or table.concat(lines, "\n")
+end
+for typo, want in pairs({ targt = "target", tagret = "target", split_ration = "split_ratio", serach_limit = "search_limit" }) do
+  local line = unknown(typo)
+  check("unknown option " .. typo .. " suggests " .. want, line == "rex-atuin: unknown option: " .. typo .. " (did you mean " .. want .. "?)", line)
+end
+for _, far in ipairs({ "completely_unrelated", "tar", 7 }) do
+  local line = unknown(far)
+  check("unknown option " .. far .. " suggests nothing", line == "rex-atuin: unknown option: " .. far, line)
+end
+
 print(string.format("OPTIONS_UNIT_OK (%d checks)", passed))
