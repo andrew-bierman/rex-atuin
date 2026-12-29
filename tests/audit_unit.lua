@@ -66,4 +66,26 @@ _G.rex = {
 local hits, err = atuin.threads_search({ atuin_bin = "/bin/atuin" }, "zzz-no-such-thread", {})
 check("no thread match is not an error", #hits == 0 and err == nil, err)
 
+-- The throwaway ATUIN_SESSION is always 32 hex digits (Lua 5.1 prints negative %08x as 16). ---
+local seen_session_argv
+_G.rex = {
+  exec = function(argv)
+    if argv[1] == "/bin/sh" then return { ok = true, code = 0, stdout = "", stderr = "" } end
+    if argv[1] == "/bin/test" then return { ok = false, code = 1, stdout = "", stderr = "" } end
+    seen_session_argv = argv
+    return { ok = true, code = 0, stdout = "", stderr = "" }
+  end,
+  log = function() end,
+}
+local real_getenv2 = os.getenv
+os.getenv = function(name) if name == "ATUIN_SESSION" then return nil end return real_getenv2(name) end -- luacheck: ignore 122
+local cfg = { atuin_bin = "atuin", history_limit = 8 }
+atuin.recent_history(cfg, "/w", { limit = 1 })
+local first_session = seen_session_argv[2]
+atuin.recent_history(cfg, "/w", { limit = 1 })
+local second_session = seen_session_argv[2]
+os.getenv = real_getenv2 -- luacheck: ignore 122
+check("ATUIN_SESSION is 32 hex digits", first_session ~= nil and first_session:match("^ATUIN_SESSION=%x+$") ~= nil and #first_session == 46, first_session)
+check("each search gets a fresh ATUIN_SESSION", first_session ~= second_session, second_session)
+
 print(string.format("AUDIT_UNIT_OK (%d checks)", passed))
