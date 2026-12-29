@@ -66,6 +66,7 @@ local function exec(argv, opts)
     return path and result(path .. "\n") or failure("")
   end
   if argv[1] == "/bin/test" then
+    if world.no_test then return nil, "fork/exec /bin/test: no such file or directory" end
     local there = world.paths[argv[3]] and argv[2] ~= "-x"
     if argv[2] == "-w" and world.read_only[argv[3]] then there = false end
     return there and result("") or failure("")
@@ -252,6 +253,12 @@ world.kv = result(BAD_SETTINGS)
 local invalid = diagnose()
 check("an invalid saved value is a warning that names the key", status(invalid, "settings") == "warn" and has(find(invalid, "settings").detail, "target"))
 
+-- config.apply_overrides never lets a saved history_limit replace init.lua's 0.
+healthy()
+local kept = find(diagnose({ history_limit = 0 }), "settings")
+check("a saved history_limit is not listed as set over init.lua's 0",
+  kept.status == "ok" and has(kept.detail, "set over init.lua: split_ratio;") and has(kept.detail, "history_limit = 0"), kept.detail)
+
 -- Chats -----------------------------------------------------------------------
 healthy()
 world.threads, world.own_threads = result("[]"), result("[]")
@@ -272,6 +279,11 @@ check("the fix names the daemon", has(find(down, "threads").fix, "atuin daemon")
 healthy()
 world.threads = result("a warning, not a list")
 check("a list that can't be read is a problem", status(diagnose(), "threads") == "fail")
+
+healthy()
+world.threads = result("\n")
+local blank = find(diagnose(), "threads")
+check("a list that prints nothing is no chats, not an Atuin to update", blank.status == "warn" and has(blank.title, "No captured chats"), dump(blank))
 
 -- History and sync --------------------------------------------------------------
 healthy()
@@ -302,6 +314,13 @@ local locked = diagnose()
 check("a folder that can't be made is a problem", status(locked, "links") == "fail" and has(find(locked, "links").detail, SCRATCH .. "/state"))
 links_file = STATE .. "/links.jsonl"
 
+healthy()
+world.no_test = true
+local untested = diagnose()
+check("where /bin/test does not run, the folder is not called unwritable",
+  untested.ok == true and status(untested, "links") == "info" and has(find(untested, "links").detail, "/bin/test"), dump(find(untested, "links")))
+
+healthy()
 local real_load = links.load
 links.load = function() error("boom", 0) end
 local broken = diagnose()
@@ -368,5 +387,13 @@ for _, c in ipairs(cases) do
     check("no " .. secret .. " in the output when settings are " .. c[1], not has(text, secret), text)
   end
 end
+
+-- A call that fails with nothing on stderr leaves what it printed as its reason.
+healthy()
+world.history = failure("", "0\tt\t1s\tSECRET-COMMAND\0")
+world.threads = failure("", CHATS)
+local leaky = diagnose()
+check("history and chats that fail that way are still problems", status(leaky, "history") == "fail" and status(leaky, "threads") == "fail", dump(leaky))
+check("what they printed is not given as the reason", not has(dump(leaky), "SECRET"), dump(leaky))
 
 print(string.format("DOCTOR_UNIT_OK (%d checks)", passed))
