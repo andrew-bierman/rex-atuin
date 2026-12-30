@@ -107,6 +107,12 @@ local VALID_DIRECTIONS = {
 }
 local VALID_SIDES = { after = true, before = true }
 
+-- NaN is false in every range comparison, and neither NaN nor an infinity can be written
+-- as JSON: one of them in the synced settings value makes it unreadable on every machine.
+local function finite(n)
+  return n == n and n ~= math.huge and n ~= -math.huge
+end
+
 function M.validate_setting(key, raw)
   if not M.SETTING_SPECS[key] then
     return nil, "unknown setting: " .. tostring(key)
@@ -131,7 +137,7 @@ function M.validate_setting(key, raw)
     return v, nil
   elseif key == "split_ratio" then
     local n = tonumber(raw)
-    if not n then
+    if not n or not finite(n) then
       return nil, "invalid split_ratio: " .. tostring(raw) .. " (expected number between 0 and 1)"
     end
     if n > 1 and n < 100 then
@@ -144,7 +150,7 @@ function M.validate_setting(key, raw)
   elseif key == "history_limit" then
     local n = tonumber(raw)
     -- The bound keeps the number one `atuin search --limit` accepts.
-    if not n or n < 0 or n > M.MAX_HISTORY_LIMIT or math.floor(n) ~= n then
+    if not n or not finite(n) or n < 0 or n > M.MAX_HISTORY_LIMIT or math.floor(n) ~= n then
       return nil, "invalid history_limit: " .. tostring(raw) .. " (expected an integer from 0 to " .. M.MAX_HISTORY_LIMIT .. ")"
     end
     return math.floor(n), nil
@@ -251,6 +257,36 @@ local function warn(msg)
   if type(rex) == "table" and rex.log ~= nil then rex.log("warn", "rex-atuin: " .. msg) end
 end
 
+-- Levenshtein distance between two strings.
+local function edit_distance(a, b)
+  local prev = {}
+  for j = 0, #b do prev[j] = j end
+  for i = 1, #a do
+    local row = { [0] = i }
+    for j = 1, #b do
+      local cost = a:byte(i) == b:byte(j) and 0 or 1
+      row[j] = math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + cost)
+    end
+    prev = row
+  end
+  return prev[#b]
+end
+
+-- The one option within two edits of `key`; nil when there is none, or more than one.
+local function suggest_option(key)
+  if type(key) ~= "string" then return nil end
+  local found
+  for _, known in ipairs({ M.defaults(), EXTRA_KEYS }) do
+    for name in pairs(known) do
+      if math.abs(#name - #key) <= 2 and edit_distance(key, name) <= 2 then
+        if found then return nil end
+        found = name
+      end
+    end
+  end
+  return found
+end
+
 local function string_list(v)
   if type(v) ~= "table" or #v == 0 then return false end
   for _, item in ipairs(v) do
@@ -329,9 +365,20 @@ function M.merge(opts)
         local val, err = M.validate_setting(k, v)
         if err then warn(err .. "; using " .. tostring(cfg[k])) else cfg[k] = val end
       else
-        if cfg[k] == nil and not EXTRA_KEYS[k] then warn("unknown option: " .. tostring(k)) end
+        if cfg[k] == nil and not EXTRA_KEYS[k] then
+          local near = suggest_option(k)
+          warn("unknown option: " .. tostring(k) .. (near and (" (did you mean " .. near .. "?)") or ""))
+        end
         cfg[k] = v
       end
+    end
+  end
+  -- After the loop: `harnesses` may be read after `harness_order`.
+  local warned = {}
+  for _, name in ipairs(cfg.harness_order) do
+    if not cfg.harnesses[name] and not warned[name] then
+      warned[name] = true
+      warn("harness_order names " .. name .. ", which has no harness; skipped in the picker")
     end
   end
   cfg._base = snapshot_base(cfg)
