@@ -4,7 +4,7 @@ local doctor = require("rex_atuin.doctor")
 
 local M = {}
 
-M.version = "0.0.0"
+M.version = "0.4.0"
 
 function M.setup(opts, _ctx)
   local cfg = config.merge(opts)
