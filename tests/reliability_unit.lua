@@ -68,7 +68,6 @@ local atuin = require("rex_atuin.atuin")
 local config = require("rex_atuin.config")
 
 -- 1. ISO-8601 offsets and exact UTC civil-date math ----------------------------------------
-local JAN1_2026 = 1767225600
 local JAN1_2026_3H = 1767236400
 check("a +HH:MM offset is subtracted from UTC",
   chats.age("2026-01-01T02:00:00+02:00", JAN1_2026_3H) == "3h",
