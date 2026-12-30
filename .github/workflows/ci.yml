@@ -22,6 +22,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y lua5.4
       - name: Run Lua unit checks
         run: bash tests/smoke.sh
+      - name: Run Atuin doctor unit checks
+        run: lua5.4 tests/doctor_unit.lua "$PWD" "$RUNNER_TEMP/doctor-unit"
 
   lint:
     runs-on: ubuntu-latest

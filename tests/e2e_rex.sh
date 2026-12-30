@@ -197,7 +197,7 @@ ln -s "$HOME/bin/atuin" "$HOME/.local/bin/atuin"
 ln -s "$HOME/bin/atuin" "$HOME/.atuin/bin/atuin"
 REPO_URL="$ROOT" REF="$(git -C "$ROOT" rev-parse HEAD)" REX_CONFIG_DIR="$XDG_CONFIG_HOME/rex" bash "$ROOT/install.sh"
 rex config reload
-rex actions | awk '$1 ~ /^atuin_/ {n++} END {exit n != 4}'
+rex actions | awk '$1 ~ /^atuin_/ {n++} END {exit n != 5}'
 export REX_ATUIN_PLUGIN_ROOT="$XDG_CONFIG_HOME/rex/plugins/rex-atuin"
 export REX_ATUIN_FIXTURE="$base"
 export REX_ATUIN_BIN="$HOME/bin/atuin"
@@ -261,10 +261,10 @@ pass() {
   printf 'PASS [%d/%d] %s\n' "$PASS" "$TOTAL" "$1"
 }
 
-# 1. rex config check reports all 7 actions when kv_handoff=true
+# 1. rex config check reports all 8 actions when kv_handoff=true (the 7 below and atuin_doctor)
 check_out="$(rex config check "$ROOT/tests/e2e_rex_init.lua")"
-grep -qx 'actions: 7' <<< "$check_out"
-pass "rex config check registers all 7 actions"
+grep -qx 'actions: 8' <<< "$check_out"
+pass "rex config check registers all 8 actions"
 
 # 2. atuin_settings interactive pick + input persists to KV
 s_dir="$(run_action "split_direction,vertical" "" atuin_settings)"
