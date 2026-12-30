@@ -59,26 +59,48 @@ local function missing_binary(xerr)
     or msg:find("no such file or directory", 1, true) ~= nil
 end
 
+-- Where the program to run sits in argv: argv[1], or after the assignments of
+-- an /usr/bin/env wrapper (recent_history supplies ATUIN_SESSION that way).
+local function command_index(argv)
+  if argv[1] ~= "/usr/bin/env" then return 1 end
+  for i = 2, #argv do
+    local a = argv[i]
+    if a == "--" then return i + 1 end
+    if a:sub(1, 1) ~= "-" and not a:find("=", 1, true) then return i end
+  end
+  return 1
+end
+
+local function resolve_argv(argv)
+  local idx = command_index(argv)
+  local name = argv[idx]
+  if type(name) ~= "string" or name == "" or name:find("/", 1, true) then return argv, idx, name end
+  local resolved = resolve_bin(name)
+  if resolved == name then return argv, idx, name end
+  local out = {}
+  for i = 1, #argv do out[i] = argv[i] end
+  out[idx] = resolved
+  return out, idx, name
+end
+
 -- opts.timeout: seconds before rex.exec gives up (default 15).
 local function exec_capture(argv, opts)
   -- Inside Rex, prefer rex.exec (no shell, structured stdout/stderr/code, bounded timeout).
   -- Note: rex.exec is a callable table in Rex, so check ~= nil rather than type == "function".
   if type(rex) == "table" and rex.exec ~= nil then
     local timeout = opts and opts.timeout or 15
-    if argv[1] == "atuin" then resolve_bin(argv[1]) end
-    local run_argv = argv
-    if resolved_bins[argv[1]] then
-      run_argv = { resolved_bins[argv[1]] }
-      for i = 2, #argv do run_argv[i] = argv[i] end
-    end
+    local run_argv, bin_idx, bin_name = resolve_argv(argv)
     local r, xerr = rex.exec(run_argv, { timeout = timeout })
-    if not r and missing_binary(xerr) then
+    local stale = (not r and missing_binary(xerr)) or (r and not r.ok and r.code == 127)
+    if stale and type(bin_name) == "string" then
       -- The remembered path may be stale (atuin reinstalled somewhere else): look again.
-      resolved_bins[argv[1]] = nil
-      local alt = resolve_bin(argv[1])
-      if alt ~= run_argv[1] then
-        run_argv = { alt }
-        for i = 2, #argv do run_argv[i] = argv[i] end
+      resolved_bins[bin_name] = nil
+      local alt = resolve_bin(bin_name)
+      if alt ~= run_argv[bin_idx] then
+        local retry = {}
+        for i = 1, #run_argv do retry[i] = run_argv[i] end
+        retry[bin_idx] = alt
+        run_argv = retry
         r, xerr = rex.exec(run_argv, { timeout = timeout })
       end
     end
@@ -198,9 +220,8 @@ function M.recent_history(cfg, cwd, opts)
   -- and popen don't inherit a pane shell's, so supply a throwaway one via env(1).
   local session = os.getenv("ATUIN_SESSION")
   if not session or session == "" then
-    local bin = cfg.atuin_bin
-    if type(rex) == "table" and rex.exec ~= nil then bin = resolve_bin(bin) end
-    argv = { "/usr/bin/env", "ATUIN_SESSION=" .. random_session_id(), bin, "search" }
+    -- exec_capture resolves the wrapped program too, and can retry it if stale.
+    argv = { "/usr/bin/env", "ATUIN_SESSION=" .. random_session_id(), cfg.atuin_bin, "search" }
   end
   if not opts.global and cwd and cwd ~= "" then
     argv[#argv + 1] = "--cwd"
@@ -329,7 +350,16 @@ function M.scripts_list(cfg)
         prev.description = prev.tags and (desc_line .. " (" .. prev.tags .. ")") or desc_line
       elseif bullets then
         -- The next line of a description that spans lines, not another script.
-        scripts[#scripts].description = scripts[#scripts].description .. " " .. trimmed
+        local prev = scripts[#scripts]
+        local suffix = prev.tags and (" (" .. prev.tags .. ")") or nil
+        if suffix and prev.description:sub(-#suffix) == suffix then
+          local base = prev.description:sub(1, -#suffix - 1)
+          prev.description = (base ~= "" and (base .. " " .. trimmed) or trimmed) .. suffix
+        elseif suffix and prev.description == prev.tags then
+          prev.description = trimmed .. suffix
+        else
+          prev.description = prev.description .. " " .. trimmed
+        end
       else
         local name, desc = trimmed:match("^([^%s]+)%s+(.+)$")
         scripts[#scripts + 1] = {
@@ -432,11 +462,14 @@ function M.codex_thread_titles()
   if not fh then
     return {}, {}
   end
+  -- Read the whole file: Rex's fh:lines() splits lines longer than 4096 bytes.
+  local raw = fh:read("*a") or ""
+  fh:close()
   -- Codex appends a line each time a chat is renamed: its last line is its newest, in
   -- both title and place.
   local by_id = {}
   local order = {}
-  for line in fh:lines() do
+  for _, line in ipairs(split_lines(raw)) do
     if line ~= "" then
       local id, name, updated_at = parse_codex_index_line(line)
       if id and id ~= "" and name and name ~= "" then
@@ -445,7 +478,6 @@ function M.codex_thread_titles()
       end
     end
   end
-  fh:close()
   local titles = {}
   local ordered = {}
   for i = #order, 1, -1 do

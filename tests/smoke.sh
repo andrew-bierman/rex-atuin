@@ -419,6 +419,7 @@ EOF
 
   # An empty CODEX_HOME: never read the real Codex chat titles of whoever runs this.
   mkdir -p "$FAKE_BIN/no-codex"
+  CODEX_HOME="$FAKE_BIN/no-codex" "$LUA_BIN" "$ROOT/tests/reliability_unit.lua" "$ROOT" "$FAKE_BIN/reliability-unit" | tail -n 1
   CODEX_HOME="$FAKE_BIN/no-codex" "$LUA_BIN" "$ROOT/tests/resume_unit.lua" "$ROOT" "$FAKE_BIN/resume-unit" | tail -n 1
   CODEX_HOME="$FAKE_BIN/no-codex" "$LUA_BIN" "$ROOT/tests/actions_unit.lua" "$ROOT" "$FAKE_BIN/actions-unit" | tail -n 1
   CODEX_HOME="$FAKE_BIN/no-codex" "$LUA_BIN" "$ROOT/tests/options_unit.lua" "$ROOT" | tail -n 1

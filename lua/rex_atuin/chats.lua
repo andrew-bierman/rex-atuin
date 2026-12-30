@@ -66,16 +66,32 @@ end
 -- An ID or ID prefix: one token of ID characters with a digit, at least 6 long.
 function M.looks_like_id(s)
   s = trim(s)
-  return #s >= 6 and not s:find("%s") and s:match("^[%w%-_:]+$") ~= nil and s:find("%d") ~= nil
+  return #s >= 6 and not s:find("%s") and s:match("^[%w%-_:%.]+$") ~= nil and s:find("%d") ~= nil
 end
 
 local function iso_epoch(iso)
-  local y, mo, d, h, mi, sec = tostring(iso or ""):match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
+  local s = tostring(iso or "")
+  local y, mo, d, h, mi, sec, rest = s:match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)(.*)$")
   if not y then return nil end
-  local t = os.time({ year = tonumber(y), month = tonumber(mo), day = tonumber(d), hour = tonumber(h), min = tonumber(mi), sec = tonumber(sec), isdst = false })
-  -- os.time reads the table as local time; the input is UTC.
-  local utc_now = os.time(os.date("!*t"))
-  return t + (os.time() - utc_now)
+  -- Fractional seconds are not needed for age or open/closed checks.
+  local frac = rest:match("^%.%d+")
+  if frac then rest = rest:sub(#frac + 1) end
+  local offset = 0
+  if rest ~= "" and rest ~= "Z" and rest ~= "z" then
+    local sign, oh, om = rest:match("^([+-])(%d%d):?(%d%d)$")
+    if not sign then return nil end
+    offset = (tonumber(oh) * 3600 + tonumber(om) * 60) * (sign == "-" and -1 or 1)
+  end
+  y, mo, d, h, mi, sec = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(sec)
+  if not (y and mo and d and h and mi and sec) then return nil end
+  -- Howard Hinnant's days_from_civil: exact UTC math, independent of the local time zone.
+  local yy = mo <= 2 and y - 1 or y
+  local era = math.floor(yy / 400)
+  local yoe = yy - era * 400
+  local doy = math.floor((153 * (mo + (mo > 2 and -3 or 9)) + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  local days = era * 146097 + doe - 719468
+  return days * 86400 + h * 3600 + mi * 60 + sec - offset
 end
 
 function M.age(iso, now)
