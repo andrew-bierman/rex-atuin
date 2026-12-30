@@ -133,6 +133,7 @@ All `setup(opts)` keys are optional. An unknown key or an invalid value is logge
 | `atuin_replay` | `failed?`, `target?`, `limit?`, `query?`, `global?` | Search Atuin shell history (`atuin search`) in this directory or globally, then run it (in `target`) or paste it to the prompt. |
 | `atuin_runbooks` | `name?`, `target?` | Pick and run a synced Atuin script (`atuin scripts list` / `atuin scripts run`). |
 | `atuin_settings` | `key?`, `value?`, `reset?` | Interactive palette UI to view/update settings in `atuin kv` live without `rex config reload`. |
+| `atuin_doctor` | `print?`, `check?` | Say why Resume, Scripts, Replay or Settings is not working, and how to fix it. Changes nothing. See [Troubleshooting](docs/TROUBLESHOOTING.md). |
 
 Optional legacy actions (enabled when `kv_handoff = true`): `atuin_switch_harness`, `atuin_switch_profile`, `atuin_handoff`.
 

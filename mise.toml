@@ -8,7 +8,17 @@ run = "mkdir -p $TMPDIR && rex config check tests/config.lua"
 
 [tasks.test]
 description = "Run unit and smoke checks against a throwaway Rex session"
-run = "mkdir -p $TMPDIR && bash tests/smoke.sh"
+run = [
+  "mkdir -p $TMPDIR && bash tests/smoke.sh",
+  '''
+  lua_bin="$(command -v lua || command -v lua5.4 || command -v luajit || true)"
+  if [ -n "$lua_bin" ]; then
+    "$lua_bin" tests/doctor_unit.lua "$PWD" "$TMPDIR/doctor-unit"
+  else
+    echo "SKIP: tests/doctor_unit.lua (no Lua interpreter)"
+  fi
+  ''',
+]
 
 [tasks.e2e]
 description = "Run the real-atuin e2e tests in a network-less, read-only Docker container"
