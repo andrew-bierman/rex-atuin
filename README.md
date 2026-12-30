@@ -134,6 +134,8 @@ All `setup(opts)` keys are optional. An unknown key or an invalid value is logge
 | `atuin_runbooks` | `name?`, `target?` | Pick and run a synced Atuin script (`atuin scripts list` / `atuin scripts run`). |
 | `atuin_settings` | `key?`, `value?`, `reset?` | Interactive palette UI to view/update settings in `atuin kv` live without `rex config reload`. |
 
+Each setting is its own KV entry (`settings/<name>`), so saves made at the same time cannot overwrite each other. `settings/overrides` is still written for machines on an older version; where both exist the per-setting entry wins, so update every machine to keep changes flowing both ways.
+
 Optional legacy actions (enabled when `kv_handoff = true`): `atuin_switch_harness`, `atuin_switch_profile`, `atuin_handoff`.
 
 ## Docs
