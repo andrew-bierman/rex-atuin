@@ -693,8 +693,8 @@ function M.define(cfg)
         error("invalid handoff key: " .. args.key .. " (a key cannot start with -)", 0)
       end
       -- The synced settings live in the same namespace: a handoff saved or deleted
-      -- under their key would break them on every machine.
-      if args.key == atuin.SETTINGS_KEY then
+      -- under their keys would break them on every machine.
+      if args.key and args.key:sub(1, #atuin.SETTINGS_PREFIX) == atuin.SETTINGS_PREFIX then
         error("invalid handoff key: " .. args.key .. " (that key holds the synced settings; use Atuin: Settings)", 0)
       end
       local settings_err = sync_settings(cfg)
@@ -715,7 +715,7 @@ function M.define(cfg)
           items[#items + 1] = { id = "__save_now__", title = "Save current pane handoff now", subtitle = cwd, icon = "plus" }
         end
         for _, k in ipairs(keys) do
-          if k ~= atuin.SETTINGS_KEY then
+          if k:sub(1, #atuin.SETTINGS_PREFIX) ~= atuin.SETTINGS_PREFIX then
             items[#items + 1] = {
               id = k,
               title = k,
@@ -1486,16 +1486,15 @@ end
         error(verr, 0)
       end
 
-      -- All settings are one KV value, so a save writes every key. Read the value
-      -- again right before writing and change only this key: another action (or the
-      -- time spent in the pickers above) may have saved a different key since, and
-      -- keep keys a newer version of the plugin wrote.
+      -- Only this setting's own entry and the older all-in-one value are written.
+      -- Read again first: the latter must keep the keys saved since the pickers
+      -- opened, and those a newer version of the plugin wrote.
       local serr = settings_locked(function()
         local saved, load_err = atuin.settings_load(cfg)
         if saved then
           saved[chosen_key] = val
           config.apply_overrides(cfg, saved)
-          local _, save_err = atuin.settings_save(cfg, saved)
+          local _, save_err = atuin.settings_save(cfg, saved, chosen_key)
           return save_err
         else
           -- Saving now would replace synced settings this machine never read.

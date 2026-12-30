@@ -38,6 +38,13 @@ local function exec(argv)
     if argv[3] == "set" then kv[ns .. ":" .. argv[7]] = argv[8] end
     if argv[3] == "delete" then kv[ns .. ":" .. argv[6]] = nil end
     if argv[3] == "get" then return result(kv[ns .. ":" .. argv[6]] or "") end
+    if argv[3] == "list" then
+      local keys = {}
+      for k in pairs(kv) do
+        if k:sub(1, #ns + 1) == ns .. ":" then keys[#keys + 1] = k:sub(#ns + 2) end
+      end
+      return result(table.concat(keys, "\n"))
+    end
   end
   return result("")
 end
@@ -287,6 +294,11 @@ rex.ui.pick = real_pick
 local stored = kv["rex-atuin:settings/overrides"]
 check("saving one setting keeps the others",
   stored:find('"split_side":"before"', 1, true) and stored:find('"future_option":"x"', 1, true) and stored:find('"split_direction":"vertical"', 1, true), stored)
+-- #46: a save that read before another's write puts back an older all-in-one value.
+kv["rex-atuin:settings/overrides"] = '{"split_ratio":0.65}'
+local after = atuin.settings_load(cfg_a)
+check("a save made from an older read cannot drop another setting",
+  after.split_direction == "vertical" and after.split_ratio == 0.65, after.split_direction)
 local real_set, real_reset = atuin.settings_save, atuin.settings_reset
 atuin.settings_save = function() return nil, "database is locked" end
 atuin.settings_reset = atuin.settings_save

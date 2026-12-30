@@ -861,30 +861,71 @@ local function json_decode(text)
 end
 
 -- ---------------------------------------------------------------------------
--- Synced settings overrides (`atuin kv`, namespace = cfg.kv_namespace,
--- key = "settings/overrides" as JSON).
+-- Synced settings overrides (`atuin kv`, namespace = cfg.kv_namespace). Each
+-- setting has its own entry, "settings/<name>", so saving one never rewrites
+-- another. "settings/overrides" (all of them as JSON) is the older format, still
+-- written for machines on an older version; a per-setting entry wins over it.
 -- ---------------------------------------------------------------------------
+M.SETTINGS_PREFIX = "settings/"
 M.SETTINGS_KEY = "settings/overrides"
+
+local function setting_keys(cfg)
+  local keys, err = M.kv_list(cfg)
+  if err then return nil, err end
+  local out = {}
+  for _, k in ipairs(keys) do
+    if k:sub(1, #M.SETTINGS_PREFIX) == M.SETTINGS_PREFIX and k ~= M.SETTINGS_KEY then out[#out + 1] = k end
+  end
+  return out, nil
+end
 
 -- Returns the saved overrides, {} when none are saved (`atuin kv get` prints
 -- nothing and exits 0 for a missing key), or nil and an error when unreadable.
 function M.settings_load(cfg, opts)
   local raw, err = M.kv_get(cfg, M.SETTINGS_KEY, nil, opts)
   if not raw then return nil, err end
-  if raw == "" then return {}, nil end
-  local decoded = json_decode(raw)
-  if type(decoded) ~= "table" then
-    return nil, "invalid JSON in " .. M.SETTINGS_KEY
+  local out = {}
+  if raw ~= "" then
+    out = json_decode(raw)
+    if type(out) ~= "table" then
+      return nil, "invalid JSON in " .. M.SETTINGS_KEY
+    end
   end
-  return decoded, nil
+  local keys, list_err = setting_keys(cfg)
+  if not keys then return nil, list_err end
+  for _, k in ipairs(keys) do
+    local v, get_err = M.kv_get(cfg, k, nil, opts)
+    if not v then return nil, get_err end
+    if v ~= "" then
+      if v == "true" or v == "false" then
+        v = v == "true"
+      else
+        v = tonumber(v) or v
+      end
+      out[k:sub(#M.SETTINGS_PREFIX + 1)] = v
+    end
+  end
+  return out, nil
 end
 
-function M.settings_save(cfg, overrides)
-  local encoded = json_encode_flat(overrides or {})
-  return M.kv_set(cfg, M.SETTINGS_KEY, encoded)
+-- Saves overrides[key], then everything saved in the older format. Without a key,
+-- only the older format is written.
+function M.settings_save(cfg, overrides, key)
+  overrides = overrides or {}
+  if key then
+    local ok, err = M.kv_set(cfg, M.SETTINGS_PREFIX .. key, tostring(overrides[key]))
+    if not ok then return nil, err end
+  end
+  return M.kv_set(cfg, M.SETTINGS_KEY, json_encode_flat(overrides))
 end
 
 function M.settings_reset(cfg)
+  local keys, err = setting_keys(cfg)
+  if not keys then return nil, err end
+  for _, k in ipairs(keys) do
+    local ok, del_err = M.kv_delete(cfg, k)
+    if not ok then return nil, del_err end
+  end
   return M.kv_delete(cfg, M.SETTINGS_KEY)
 end
 
