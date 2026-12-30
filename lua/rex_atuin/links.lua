@@ -105,11 +105,15 @@ function M.load(path)
     if errno == 2 or tostring(oerr):lower():find("no such file", 1, true) then return {} end
     return {}, tostring(oerr or "unreadable")
   end
+  local raw = fh:read("*a") or ""
+  fh:close()
   local j = json()
   local out = {}
-  for line in fh:lines() do
-    if line ~= "" and j then
-      local ok, rec = pcall(j.decode, line)
+  -- Read the whole file: Rex's fh:lines() splits lines longer than 4096 bytes.
+  for line in raw:gmatch("[^\n]+") do
+    local content = line:gsub("\r$", "")
+    if content ~= "" and j then
+      local ok, rec = pcall(j.decode, content)
       -- Other tools write this file too: keep only lines of the expected shape and names that are text.
       if ok and type(rec) == "table" and type(rec.block_id) == "string" and type(rec.chat_id) == "string" then
         local names = {}
@@ -121,7 +125,6 @@ function M.load(path)
       end
     end
   end
-  fh:close()
   return out
 end
 
@@ -132,6 +135,7 @@ function M.save(records, path)
   local dir = path:match("^(.*)/[^/]+$")
   if dir and dir ~= "" and type(rex) == "table" and rex.exec ~= nil then
     rex.exec({ "/bin/mkdir", "-p", dir }, { timeout = 5 })
+    rex.exec({ "/bin/chmod", "700", dir }, { timeout = 5 })
   end
   -- Over the limit, the oldest closed links go first. A link still open can be the oldest
   -- in the file, and for an idle Codex pane nothing else says which chat it runs.
@@ -143,12 +147,27 @@ function M.save(records, path)
   local tmp = string.format("%s.%d.%s.tmp", path, os.time(), (tostring({}):match("0x(%x+)") or tostring(math.random(1, 1e9))))
   local fh, err = io.open(tmp, "w")
   if not fh then return nil, err end
+  if type(rex) == "table" and rex.exec ~= nil then
+    rex.exec({ "/bin/chmod", "600", tmp }, { timeout = 5 })
+  end
   local wok, werr = true, nil
   for i = math.max(1, #keep - MAX_RECORDS + 1), #keep do
     -- An empty Lua table encodes as {}, and readers expect a list of names or none.
+    -- Copy instead of changing the caller's record.
     local rec = keep[i]
-    if type(rec.names) == "table" and #rec.names == 0 then rec.names = nil end
-    wok, werr = fh:write(j.encode(rec), "\n")
+    local write_rec = rec
+    if type(rec.names) == "table" and #rec.names == 0 then
+      write_rec = {}
+      for k, v in pairs(rec) do write_rec[k] = v end
+      write_rec.names = nil
+    end
+    local eok, encoded = pcall(function() return j.encode(write_rec) end)
+    if not eok then
+      fh:close()
+      os.remove(tmp)
+      return nil, tostring(encoded)
+    end
+    wok, werr = fh:write(encoded, "\n")
     if not wok then break end
   end
   local cok, cerr = fh:close()
@@ -316,7 +335,7 @@ function M.chats_from_env(blocks)
     local parent = p.block and p.ppid and by_pid[p.ppid]
     if parent and parent.block ~= p.block then
       for _, e in ipairs(M.SESSION_ENV) do
-        local id = parent.text:match("%f[%w_]" .. e.var .. "=([%w%-_]+)")
+        local id = parent.text:match("%f[%w_]" .. e.var .. "=([%w%-_:%.]+)")
         if id then inherited[e.var .. "=" .. id] = true end
       end
     end
@@ -325,7 +344,7 @@ function M.chats_from_env(blocks)
     local blk = p.block
     if blk and want[blk] and not out[blk] then
       for _, e in ipairs(M.SESSION_ENV) do
-        local id = p.text:match("%f[%w_]" .. e.var .. "=([%w%-_]+)")
+        local id = p.text:match("%f[%w_]" .. e.var .. "=([%w%-_:%.]+)")
         if id and id ~= "" and (in_pane or id ~= os.getenv(e.var)) and not inherited[e.var .. "=" .. id] then
           out[blk] = { harness = e.harness, chat_id = id, source = "env:" .. e.var }
           break

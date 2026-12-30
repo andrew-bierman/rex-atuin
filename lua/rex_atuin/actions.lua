@@ -1382,8 +1382,8 @@ end
       end
 
       local function do_reset()
-        config.apply_overrides(cfg, {})
         local rerr = settings_locked(function()
+          config.apply_overrides(cfg, {})
           local _, e = atuin.settings_reset(cfg)
           return e
         end)
