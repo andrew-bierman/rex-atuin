@@ -906,16 +906,32 @@ function M.define(cfg)
     category = "Atuin",
     description = "Pick and run a synced Atuin script (atuin scripts run) in a new split pane.",
     keywords = "atuin scripts runbooks run fleet",
-    args = { name = "string?", target = "string?" },
+    args = { name = "string?", target = "string?", tag = "string?", vars = "string?", preview = "boolean?" },
     run = function(ctx, args)
       sync_settings(cfg)
       check_target(cfg, ctx, args.target)
       local cwd = pane_cwd(ctx)
+      local supplied, verr = atuin.parse_vars_arg(args.vars)
+      if not supplied then error(verr, 0) end
+      local function has_tag(script, tag)
+        for _, t in ipairs(script.tag_list or {}) do
+          if t:lower() == tag:lower() then return true end
+        end
+        return false
+      end
       local chosen = args.name
       if not chosen then
         local scripts, serr = atuin.scripts_list(cfg)
         if serr then error("could not list Atuin scripts: " .. tostring(serr), 0) end
-        if #scripts == 0 then return { message = "no Atuin scripts found (create one with `atuin scripts new`)" } end
+        if args.tag then
+          local filtered = {}
+          for _, s in ipairs(scripts) do if has_tag(s, args.tag) then filtered[#filtered + 1] = s end end
+          scripts = filtered
+        end
+        if #scripts == 0 then
+          if args.tag then return { message = "no Atuin scripts found with tag: " .. args.tag } end
+          return { message = "no Atuin scripts found (create one with `atuin scripts new`)" }
+        end
         local items = {}
         for _, s in ipairs(scripts) do
           items[#items + 1] = { id = s.name, title = s.name, subtitle = s.description, icon = "play.rectangle" }
@@ -928,9 +944,70 @@ function M.define(cfg)
         end
       end
       if chosen == "" then error("invalid script name: a name cannot be empty", 0) end
-      -- "--": a script may be named like an option.
-      local argv = { cfg.atuin_bin, "scripts", "run", "--", chosen }
-      local out = split_or_open(cfg, ctx, args.target, argv, cwd, { keep_open = true })
+      if args.tag then
+        -- Best effort: a name given directly is still checked when the list
+        -- can be read; an unreadable list must not block running it. A
+        -- readable list with no such script cannot confirm the tag either.
+        local scripts, serr = atuin.scripts_list(cfg)
+        if not serr then
+          local found = false
+          for _, s in ipairs(scripts) do
+            if s.name == chosen then
+              found = true
+              if not has_tag(s, args.tag) then
+                error("script " .. chosen .. " does not have tag: " .. args.tag, 0)
+              end
+            end
+          end
+          if not found then
+            error("script " .. chosen .. " not found in Atuin scripts list (cannot check tag: " .. args.tag .. ")", 0)
+          end
+        end
+      end
+      local function build_argv(pairs)
+        local argv = { cfg.atuin_bin, "scripts", "run" }
+        for _, pair in ipairs(pairs) do
+          argv[#argv + 1] = "-v"
+          argv[#argv + 1] = pair.key .. "=" .. pair.value
+        end
+        -- "--": a script may be named like an option.
+        argv[#argv + 1] = "--"
+        argv[#argv + 1] = chosen
+        return argv
+      end
+      if args.preview then
+        local body, gerr = atuin.scripts_get(cfg, chosen)
+        local detected = body and atuin.script_template_vars(body) or {}
+        return { preview = true, script = chosen, body = body, vars = detected, command = build_argv(supplied), get_error = body and nil or gerr }
+      end
+      -- Prompt for template variables `scripts get` reveals, pre-filled with
+      -- their `| default(...)` value. No body (older Atuin, or `scripts get`
+      -- unavailable) means no prompting: run as before.
+      if type(rex.ui) == "table" and rex.ui.input ~= nil then
+        local body = atuin.scripts_get(cfg, chosen)
+        if body then
+          local supplied_keys = {}
+          for _, pair in ipairs(supplied) do supplied_keys[pair.key] = true end
+          for _, var in ipairs(atuin.script_template_vars(body)) do
+            if not supplied_keys[var.name] then
+              local value, why = rex.ui.input{
+                title = "Atuin script variable: " .. var.name,
+                placeholder = "Value for " .. var.name,
+                value = var.default or "",
+                confirm = "Use",
+              }
+              if value == nil then
+                if why == "cancelled" then return end
+                ui_failed("input " .. var.name, why)
+              end
+              -- An empty submission is an explicit empty value, not a request
+              -- for the default: the prompt was already pre-filled with it.
+              supplied[#supplied + 1] = { key = var.name, value = value }
+            end
+          end
+        end
+      end
+      local out = split_or_open(cfg, ctx, args.target, build_argv(supplied), cwd, { keep_open = true })
       out.script = chosen
       return out
     end,
