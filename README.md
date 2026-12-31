@@ -72,6 +72,9 @@ rex do atuin_threads current=true               # which chat is this pane? (list
 rex do atuin_replay failed=true                # browse this directory's failed commands
 rex do atuin_replay query=docker global=true   # search history from every directory and machine
 rex do atuin_runbooks name=deploy-staging      # run a synced Atuin script
+rex do atuin_runbooks tag=ops                  # pick from scripts tagged ops
+rex do atuin_runbooks name=deploy-staging vars=env=prod,region=eu  # pass -v pairs, no prompts
+rex do atuin_runbooks name=deploy-staging preview=true  # show body, template vars and command, without running
 rex do atuin_settings                          # view/update synced settings live (no reload)
 ```
 
@@ -131,7 +134,7 @@ All `setup(opts)` keys are optional. An unknown key or an invalid value is logge
 | --- | --- | --- |
 | `atuin_threads` | `id?`, `query?`, `agent?`, `host?`, `here?`, `open?`, `closed?`, `current?`, `target?`, `limit?`, `workspace?`, `harness?`, `fork?`, `as_is?` | Find a chat (see [Atuin: Resume](#atuin-resume)), then focus its open pane, resume it in its start folder, fork it (`--fork`), or continue it in another agent (`atuin resume --in`). |
 | `atuin_replay` | `failed?`, `target?`, `limit?`, `query?`, `global?` | Search Atuin shell history (`atuin search`) in this directory or globally, then run it (in `target`) or paste it to the prompt. |
-| `atuin_runbooks` | `name?`, `target?` | Pick and run a synced Atuin script (`atuin scripts list` / `atuin scripts run`). |
+| `atuin_runbooks` | `name?`, `target?`, `tag?`, `vars?`, `preview?` | Pick and run a synced Atuin script (`atuin scripts list` / `atuin scripts run`). `tag=` filters the picker by tag; `vars=` passes `-v key=value` pairs (comma/space/semicolon separated, quotes allowed) and skips prompting for those; otherwise template variables found by `atuin scripts get` are prompted for, pre-filled with `\| default(...)` values. `preview=true` returns the script body, detected template vars and the command without running it. |
 | `atuin_settings` | `key?`, `value?`, `reset?` | Interactive palette UI to view/update settings in `atuin kv` live without `rex config reload`. |
 | `atuin_doctor` | `print?`, `check?` | Say why Resume, Scripts, Replay or Settings is not working, and how to fix it. Changes nothing. See [Troubleshooting](docs/TROUBLESHOOTING.md). |
 

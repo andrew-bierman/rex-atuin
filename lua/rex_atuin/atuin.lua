@@ -318,6 +318,18 @@ function M.kv_list(cfg)
   return keys, nil
 end
 
+-- "tags: a, b" (or "tags: a,b") -> { "a", "b" }; no tags -> {}.
+local function parse_tag_list(tags)
+  local out = {}
+  if not tags then return out end
+  local inner = tags:match("^tags:%s*(.*)$") or tags
+  for part in inner:gmatch("[^,;]+") do
+    local tag = part:gsub("^%s+", ""):gsub("%s+$", "")
+    if tag ~= "" then out[#out + 1] = tag end
+  end
+  return out
+end
+
 function M.scripts_list(cfg)
   local out, err = exec_capture({ cfg.atuin_bin, "scripts", "list" })
   if not out then
@@ -344,6 +356,7 @@ function M.scripts_list(cfg)
           name = bullet_name,
           description = tags or "Atuin synced script",
           tags = tags,
+          tag_list = parse_tag_list(tags),
         }
       elseif desc_line and #scripts > 0 then
         local prev = scripts[#scripts]
@@ -365,11 +378,117 @@ function M.scripts_list(cfg)
         scripts[#scripts + 1] = {
           name = name or trimmed,
           description = desc or "Atuin synced script",
+          tag_list = {},
         }
       end
     end
   end
   return scripts, nil
+end
+
+
+-- `atuin scripts get -- <name>` prints YAML-ish metadata with the body under
+-- `script: |` (indented). Older / plain output that is itself the body (a
+-- shebang line) is returned whole. Returns the body string, or nil + error.
+function M.scripts_get(cfg, name)
+  if not name or name == "" then return nil, "invalid script name: a name cannot be empty" end
+  local out, err = exec_capture({ cfg.atuin_bin, "scripts", "get", "--", name })
+  if not out then return nil, err end
+  local lines = {}
+  for line in (out .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
+  local body = {}
+  local in_script = false
+  local min_indent = nil
+  for _, line in ipairs(lines) do
+    if not in_script then
+      if line:match("^script:%s*|[-+]?%s*$") then in_script = true end
+    elseif line:match("^%s*$") then
+      body[#body + 1] = ""
+    elseif line:match("^%s") then
+      local indent = #line - #line:gsub("^%s+", "")
+      min_indent = not min_indent and indent or math.min(min_indent, indent)
+      body[#body + 1] = line
+    else
+      break
+    end
+  end
+  if in_script and #body > 0 then
+    local dedented = {}
+    for _, line in ipairs(body) do
+      if line == "" then dedented[#dedented + 1] = "" else dedented[#dedented + 1] = line:sub(min_indent + 1) end
+    end
+    while #dedented > 0 and dedented[#dedented] == "" do dedented[#dedented] = nil end
+    if #dedented > 0 then return table.concat(dedented, "\n"), nil end
+  end
+  -- No `script: |` block: a shebang body, or a plain body, is the output itself.
+  local trimmed = out:gsub("^%s+", ""):gsub("%s+$", "")
+  if trimmed ~= "" and not trimmed:match("^name:%s") then return trimmed, nil end
+  return nil, "could not read script body for " .. tostring(name)
+end
+
+-- MiniJinja variables in a script body: `{{ name }}`, `{{ name | default("x") }}`,
+-- `{{ name.attr }}`. Returns { { name = ..., default = ...|nil }, ... } in
+-- first-use order, de-duplicated by name (first default wins).
+function M.script_template_vars(body)
+  local out, seen = {}, {}
+  if type(body) ~= "string" then return out end
+  local pos = 1
+  while true do
+    local s, e = body:find("{{", pos, true)
+    if not s then break end
+    local close = body:find("}}", e, true)
+    if not close then break end
+    local expr = body:sub(e + 1, close - 1)
+    pos = close + 2
+    local name = expr:match("^%s*([%a_][%w_]*)")
+    if name and not seen[name] then
+      local default = expr:match('|%s*default%s*%(%s*["\']([^"\']*)["\']')
+        or expr:match('|%s*default%s*%(%s*([%w_%.%-]+)')
+      seen[name] = true
+      out[#out + 1] = { name = name, default = default }
+    end
+  end
+  return out
+end
+
+-- `vars=` argument: `k=v,k2=v2`, `k=v k2=v2`, or `k=v;k2=v2`. Values may be
+-- single/double-quoted (quotes stripped, separators inside them kept).
+-- Returns an array of { key = ..., value = ... } in first-use order, or nil + error.
+function M.parse_vars_arg(raw)
+  local out, seen = {}, {}
+  if raw == nil or raw == "" then return out end
+  if type(raw) ~= "string" then return nil, "invalid vars: expected text like env=prod,region=eu" end
+  local i, n = 1, #raw
+  while i <= n do
+    while i <= n and raw:sub(i, i):match("[%s,;]") do i = i + 1 end
+    if i > n then break end
+    local key = raw:match("^([%w_%.%-]+)", i)
+    if not key then return nil, "invalid vars entry: " .. raw:sub(i) .. " (expected key=value)" end
+    i = i + #key
+    if raw:sub(i, i) ~= "=" then return nil, "invalid vars entry: " .. key .. " (expected key=value)" end
+    i = i + 1
+    local value
+    local q = raw:sub(i, i)
+    if q == '"' or q == "'" then
+      local j = i + 1
+      while j <= n and raw:sub(j, j) ~= q do j = j + 1 end
+      if j > n then return nil, "unterminated quote in vars value for " .. key end
+      value = raw:sub(i + 1, j - 1)
+      i = j + 1
+    else
+      local j = i
+      while j <= n and not raw:sub(j, j):match("[%s,;]") do j = j + 1 end
+      value = raw:sub(i, j - 1)
+      i = j
+    end
+    if seen[key] then
+      for _, pair in ipairs(out) do if pair.key == key then pair.value = value end end
+    else
+      seen[key] = true
+      out[#out + 1] = { key = key, value = value }
+    end
+  end
+  return out
 end
 
 local function parse_threads_plain(out)
