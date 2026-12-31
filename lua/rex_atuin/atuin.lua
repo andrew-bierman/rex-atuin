@@ -430,7 +430,7 @@ end
 -- `{{ name.attr }}`. Returns { { name = ..., default = ...|nil }, ... } in
 -- first-use order, de-duplicated by name (first default wins).
 function M.script_template_vars(body)
-  local out, seen = {}, {}
+  local out, by_name = {}, {}
   if type(body) ~= "string" then return out end
   local pos = 1
   while true do
@@ -441,11 +441,18 @@ function M.script_template_vars(body)
     local expr = body:sub(e + 1, close - 1)
     pos = close + 2
     local name = expr:match("^%s*([%a_][%w_]*)")
-    if name and not seen[name] then
+    if name then
       local default = expr:match('|%s*default%s*%(%s*["\']([^"\']*)["\']')
         or expr:match('|%s*default%s*%(%s*([%w_%.%-]+)')
-      seen[name] = true
-      out[#out + 1] = { name = name, default = default }
+      local entry = by_name[name]
+      if entry then
+        -- A later occurrence may carry the default the first one lacked.
+        if entry.default == nil and default ~= nil then entry.default = default end
+      else
+        entry = { name = name, default = default }
+        by_name[name] = entry
+        out[#out + 1] = entry
+      end
     end
   end
   return out

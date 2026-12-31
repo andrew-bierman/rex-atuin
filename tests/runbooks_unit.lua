@@ -31,9 +31,15 @@ local BODY = table.concat({
   "  echo {{ target }} again, and {{ other.attr }}",
 }, "\n") .. "\n"
 
-local defined, split, last_input, last_pick, inputs = {}, nil, nil, nil, {}
+local defined = {}
+local split, last_input, last_pick
+local inputs = {}
 local pick_queue, input_queue = {}, {}
 local get_output, get_fail = BODY, false
+local function reset()
+  split, last_input, last_pick = nil, nil, nil
+  pick_queue, input_queue, inputs = {}, {}, {}
+end
 local function result(out) return { ok = true, code = 0, stdout = out or "", stderr = "" } end
 
 _G.rex = {
@@ -96,6 +102,10 @@ check("default from | default(\"...\") is captured", vars[1].default == "staging
 check("var without default has no default", vars[2].default == nil)
 local single = atuin.script_template_vars("{{ x | default('y') }} {{ z | default(42) }}")
 check("single-quoted and bare defaults", single[1].default == "y" and single[2].default == "42", single[1] and single[1].default)
+local later = atuin.script_template_vars('{{ target }} {{ target | default("staging") }}')
+check("default on a later occurrence fills the first", #later == 1 and later[1].default == "staging", later[1] and later[1].default)
+local first_default = atuin.script_template_vars('{{ x | default("a") }} {{ x | default("b") }}')
+check("first default wins", #first_default == 1 and first_default[1].default == "a", first_default[1] and first_default[1].default)
 check("no template vars in plain text", #atuin.script_template_vars("echo hi") == 0)
 
 -- parse_vars_arg ---------------------------------------------------------------
@@ -119,65 +129,83 @@ check("scripts_get returns a shebang body whole", atuin.scripts_get(cfg, "x") ==
 get_output = "name: x\n"
 local _, gerr = atuin.scripts_get(cfg, "x")
 check("scripts_get without a body is an error", gerr ~= nil, gerr)
-get_output = BODY
+get_output = "name: blanky\nscript: |\n  echo first\n\n  echo second\n"
+check("scripts_get keeps a blank line inside the block", atuin.scripts_get(cfg, "blanky") == "echo first\n\necho second", atuin.scripts_get(cfg, "blanky"))
 local _, nerr = atuin.scripts_get(cfg, "")
+check("scripts_get rejects an empty name", nerr ~= nil, nerr)
+get_output = BODY
 check("scripts_get rejects an empty name", nerr ~= nil, nerr)
 
 -- tag= filtering in the picker --------------------------------------------------
-split, pick_queue, input_queue = nil, { "deploy" }, { "staging", "eu", "x" }
+reset()
+pick_queue = { "deploy" }
+input_queue = { "staging", "eu", "x" }
 run(ctx, { tag = "ops" })
 check("tag=ops offers only deploy", #last_pick.items == 1 and last_pick.items[1].id == "deploy", last_pick and #last_pick.items)
 check("picked script is in the launched command", split ~= nil and split.command[3]:find("'scripts' 'run'", 1, true) ~= nil and split.command[3]:find(" '--' 'deploy'", 1, true) ~= nil, split and split.command[3])
 
-split, pick_queue = nil, {}
+reset()
 local none = run(ctx, { tag = "no-such-tag" })
 check("tag with no matches says so and runs nothing", none.message:find("no Atuin scripts found with tag: no-such-tag", 1, true) and split == nil, none.message)
 
-split, pick_queue = nil, {}
+reset()
 local ok, err = pcall(run, ctx, { name = "plain-script", tag = "ops" })
 check("name with a wrong tag is an error", not ok and tostring(err):find("does not have tag: ops", 1, true), err)
-split, input_queue = nil, { "staging", "eu", "x" }
+reset()
+input_queue = { "staging", "eu", "x" }
 run(ctx, { name = "deploy", tag = "prod" })
 check("name with a matching tag runs", split ~= nil)
+reset()
+local ok_missing, err_missing = pcall(run, ctx, { name = "ghost", tag = "ops" })
+check("name missing from the list is an error with tag=", not ok_missing and tostring(err_missing):find("not found", 1, true) and split == nil, err_missing)
 
 -- preview=true ------------------------------------------------------------------
-split = nil
+reset()
 local prev = run(ctx, { name = "deploy", preview = true })
 check("preview returns body, vars and command without running", prev.preview == true and prev.script == "deploy" and prev.body ~= nil and #prev.vars == 3 and prev.vars[1].default == "staging" and split == nil, prev.body)
 check("preview command is the run argv", #prev.command == 5 and prev.command[2] == "scripts" and prev.command[3] == "run" and prev.command[4] == "--" and prev.command[5] == "deploy", table.concat(prev.command, " "))
-split = nil
+reset()
 local prev_vars = run(ctx, { name = "deploy", preview = true, vars = "env=prod" })
 check("preview command carries vars= as -v pairs", prev_vars.command[4] == "-v" and prev_vars.command[5] == "env=prod" and prev_vars.command[6] == "--", table.concat(prev_vars.command, " "))
 
 get_fail = true
-split = nil
+reset()
 local prev_fallback = run(ctx, { name = "deploy", preview = true })
 check("preview without scripts get still returns command, no vars", prev_fallback.body == nil and #prev_fallback.vars == 0 and prev_fallback.get_error ~= nil and split == nil, prev_fallback.get_error)
 get_fail = false
 
 -- vars= non-interactive ---------------------------------------------------------
-split, input_queue, last_input = nil, { "staging", "x" }, nil
+reset()
+input_queue = { "staging", "x" }
 run(ctx, { name = "deploy", vars = "env=prod,region=eu" })
 check("vars= passes -v pairs", split ~= nil and split.command[3]:find("'-v' 'env=prod' '-v' 'region=eu'", 1, true) ~= nil, split and split.command[3])
 check("only the var not in vars= is prompted", last_input ~= nil and last_input.title:find("other", 1, true) ~= nil, last_input and last_input.title)
 
 -- interactive prompting -----------------------------------------------------------
-split, input_queue, last_input, inputs = nil, { "prod", "eu-west", "other-val" }, nil, {}
+reset()
+input_queue = { "prod", "eu-west", "other-val" }
 run(ctx, { name = "deploy" })
 check("prompted values become -v pairs", split ~= nil and split.command[3]:find("'-v' 'target=prod' '-v' 'region=eu-west' '-v' 'other=other-val'", 1, true) ~= nil, split and split.command[3])
 check("first prompt is pre-filled with the default", inputs[1] ~= nil and inputs[1].value == "staging" and inputs[1].title:find("target", 1, true) ~= nil, inputs[1] and inputs[1].value)
 -- A supplied var is not prompted again; only the missing one is.
-split, input_queue, last_input = nil, { "eu-west", "other-val" }, nil
+reset()
+input_queue = { "eu-west", "other-val" }
 run(ctx, { name = "deploy", vars = "target=prod" })
 check("supplied var is not re-prompted", split ~= nil and split.command[3]:find("'-v' 'target=prod' '-v' 'region=eu-west' '-v' 'other=other-val'", 1, true) ~= nil, split and split.command[3])
 check("last prompt was for the last missing var", last_input ~= nil and last_input.title:find("other", 1, true) ~= nil, last_input and last_input.title)
 
-split, input_queue = nil, { { nil, "cancelled" } }
+reset()
+input_queue = { "", "eu-west", "other-val" }
+run(ctx, { name = "deploy" })
+check("an explicitly cleared prompt passes an empty value, not the default", split ~= nil and split.command[3]:find("'-v' 'target='", 1, true) ~= nil, split and split.command[3])
+
+reset()
+input_queue = { { nil, "cancelled" } }
 local cancelled = run(ctx, { name = "deploy" })
 check("cancelling a var prompt runs nothing", cancelled == nil and split == nil)
 
 -- invalid vars= is refused before anything runs ----------------------------------
-split = nil
+reset()
 local ok2, err2 = pcall(run, ctx, { name = "deploy", vars = "bogus" })
 check("invalid vars= is an error, not a run", not ok2 and tostring(err2):find("bogus", 1, true) and split == nil, err2)
 

@@ -946,13 +946,21 @@ function M.define(cfg)
       if chosen == "" then error("invalid script name: a name cannot be empty", 0) end
       if args.tag then
         -- Best effort: a name given directly is still checked when the list
-        -- can be read; an unreadable list must not block running it.
+        -- can be read; an unreadable list must not block running it. A
+        -- readable list with no such script cannot confirm the tag either.
         local scripts, serr = atuin.scripts_list(cfg)
         if not serr then
+          local found = false
           for _, s in ipairs(scripts) do
-            if s.name == chosen and not has_tag(s, args.tag) then
-              error("script " .. chosen .. " does not have tag: " .. args.tag, 0)
+            if s.name == chosen then
+              found = true
+              if not has_tag(s, args.tag) then
+                error("script " .. chosen .. " does not have tag: " .. args.tag, 0)
+              end
             end
+          end
+          if not found then
+            error("script " .. chosen .. " not found in Atuin scripts list (cannot check tag: " .. args.tag .. ")", 0)
           end
         end
       end
@@ -992,7 +1000,8 @@ function M.define(cfg)
                 if why == "cancelled" then return end
                 ui_failed("input " .. var.name, why)
               end
-              if value == "" and var.default then value = var.default end
+              -- An empty submission is an explicit empty value, not a request
+              -- for the default: the prompt was already pre-filled with it.
               supplied[#supplied + 1] = { key = var.name, value = value }
             end
           end
